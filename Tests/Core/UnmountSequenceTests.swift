@@ -71,18 +71,22 @@ import Darwin
             .canSwitchSystemReadOnlyToReadWrite(userID: 501))
         let receipt = PrivilegedMountResult(token: token, mountPoint: path, deviceID: device,
             mediaRegistryID: 111, wholeMediaRegistryID: 222, fileSystemIdentity: "3:4",
-            readOnly: false, backend: .fsKit)
-        func confirmed(_ volume: VolumeRecord, user: UInt32 = 501) -> Bool {
-            DiskService.confirmsManagedMount(original, observed: volume, receipt: receipt, readOnly: false, userID: user)
+            readOnly: false, backend: .fsKit, writeReady: true)
+        func confirmed(_ volume: VolumeRecord, user: UInt32 = 501, writeReady: Bool? = true) -> Bool {
+            var returned = receipt
+            returned.writeReady = writeReady
+            let observed = DiskService.applyingWriteReadiness([returned], to: volume, userID: user)
+            return DiskService.confirmsManagedMount(original, observed: observed, receipt: returned, readOnly: false, userID: user)
         }
         let matched = record(type: "blntfs", path: path, identity: "3:4", readOnly: false)
         precondition(confirmed(matched))
+        precondition(!confirmed(matched, writeReady: nil))
         precondition(!confirmed(matched, user: 502))
         precondition(!confirmed(original))
         precondition(!confirmed(record(type: "blntfs", path: path, identity: "3:5", readOnly: false)))
         precondition(!confirmed(record(type: "blntfs", path: path, identity: "3:4", readOnly: true)))
         precondition(!confirmed(record(type: "blntfs", path: path, identity: "3:4", readOnly: false, mediaID: 112)))
-        print("手动读写切换前台 11 项通过：入口、用户归属、回执、读写模式及介质身份；未接触设备。")
+        print("手动读写切换前台 12 项通过：入口、用户归属、写入回执、读写模式及介质身份；未接触设备。")
 
         func detached(_ id: UInt64) -> VolumeRecord {
             VolumeRecord(info: [
