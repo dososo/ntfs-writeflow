@@ -25,11 +25,11 @@ struct WriteReadyChecks {
         return NTFSBackend(backend: b, retain: nil, cleanup: { trace.cleanups += 1 }, writable: writable)
     }
     static func volume(_ image: String, _ trace: Trace, legacy: Bool = true, gate: Bool = true,
-                       load: [String] = []) throws -> ntfs3gVolume {
+                       load: [String] = [], modernBlock: Bool = false) throws -> ntfs3gVolume {
         let identity = { if trace.stale { throw posixError(ESTALE) } }
         let policy: ([String]) throws -> Bool = { options in
             try identity()
-            return try !ntfs3gFileSystem.resolvedMountReadOnly(legacy ? options : load + options, resourceWritable: true)
+            return try !ntfs3gFileSystem.resolvedMountReadOnly(options, resourceWritable: true)
         }
         let version = OperatingSystemVersion(majorVersion: legacy ? 15 : 26, minorVersion: legacy ? 4 : 0, patchVersion: 0)
         return try ntfs3gFileSystem.volumeType(on: version).init(backend: backend(image, false, trace),
@@ -43,8 +43,9 @@ struct WriteReadyChecks {
                     })
             }, onContainerStatusChange: { trace.status = $0 }, legacyOpenUnlink: true,
             legacyActivationPolicy: legacy ? policy : nil,
-            legacyActivationOptions: load,
-            validateWriteCapability: legacy && gate ? { options in
+            loadOptions: load,
+            blockWritePreparationPolicy: modernBlock ? policy : nil,
+            validateWriteCapability: (legacy || modernBlock) && gate ? { options in
                 guard !ntfs3gFileSystem.defaultsToReadOnly(options) else { return }
                 try identity()
                 trace.checks += 1
@@ -69,6 +70,69 @@ struct WriteReadyChecks {
     }
     static func main() async throws {
         let image = CommandLine.arguments[1]
+        let modernTrace = Trace()
+        let modern = try volume(image, modernTrace, legacy: false,
+            load: ["rw,writeflow-media-id=\(media)"], modernBlock: true)
+        let modernRoot = try modern.activate(taskOptions: ["writeflow-ready-token=" + token])
+        koio_trace_reset()
+        await denied(EROFS) { _ = try await create(modern, modernRoot, "现代后台不能开启写入") }
+        await denied(EAGAIN) { _ = try await modern.xattr(named: FSFileName(string: ready + token), of: modernRoot) }
+        precondition(modernTrace.factory == 0 && modernTrace.checks == 0 && koio_trace_pwrites() == 0)
+        try receipt(try await modern.xattr(named: FSFileName(string: prepare + token), of: modernRoot))
+        try receipt(try await modern.xattr(named: FSFileName(string: ready + token), of: modernRoot))
+        precondition(modernTrace.factory == 1 && modernTrace.checks == 1 && koio_trace_writable_mounts() == 1)
+        let (modernDirectory, _) = try await modern.createItem(named: FSFileName(string: "现代无挂载回调"),
+            type: .directory, inDirectory: modernRoot, attributes: FSItem.SetAttributesRequest())
+        let modernFile = try await create(modern, modernDirectory, "中文内容.txt")
+        let modernContent = Data("现代块资源准备后写入".utf8)
+        let modernCount = try await modern.write(contents: modernContent, to: modernFile, at: 0)
+        precondition(modernCount == modernContent.count)
+        try await modern.synchronize(flags: .wait)
+        await denied(EBUSY) { try await modern.deactivate(options: [.force]) }
+        try await modern.openItem(modernFile, modes: [.read])
+        await denied(EBUSY) { try await modern.deactivate() }
+        try await modern.closeItem(modernFile, modes: [])
+        try await modern.deactivate()
+        modern.teardown()
+        precondition(modernTrace.cleanups == 2)
+        print("现代块资源未收到mount回调：经过nonce准备才允许写入，强制或仍有打开项时拒绝停用，正常停用完成")
+        let modernMountedTrace = Trace()
+        let modernMounted = try volume(image, modernMountedTrace, legacy: false, load: rw, modernBlock: true)
+        let modernMountedRoot = try modernMounted.activate(taskOptions: [])
+        try modernMounted.mountVolume()
+        if #available(macOS 26.4, *) { precondition(!modernMounted.requestedMountOptions.contains(.readOnly)) }
+        await denied(EAGAIN) { _ = try await modernMounted.xattr(named: FSFileName(string: ready + token), of: modernMountedRoot) }
+        await denied(EROFS) { _ = try await create(modernMounted, modernMountedRoot, "现代mount不能开启写入") }
+        precondition(modernMountedTrace.factory == 0 && modernMountedTrace.checks == 0)
+        try modernMounted.mountVolume(taskOptions: ["ro"])
+        if #available(macOS 26.4, *) { precondition(modernMounted.requestedMountOptions.contains(.readOnly)) }
+        await denied(ENOTSUP) { _ = try await modernMounted.xattr(named: FSFileName(string: prepare + token), of: modernMountedRoot) }
+        await denied(EROFS) { _ = try await create(modernMounted, modernMountedRoot, "现代mount只读优先") }
+        try await modernMounted.deactivate(); modernMounted.teardown()
+        precondition(modernMountedTrace.factory == 0 && modernMountedTrace.checks == 0)
+
+        for (load, activation, mount) in [(["writeflow-media-id=\(media)"], ["writeflow-ready-token=" + token], ["rw"]),
+                                          (["rw,writeflow-media-id=\(media)"], [], ["writeflow-ready-token=" + token])] {
+            let trace = Trace()
+            let candidate = try volume(image, trace, legacy: false, load: load, modernBlock: true)
+            let root = try candidate.activate(taskOptions: activation)
+            await denied(EINVAL) { try candidate.mountVolume(taskOptions: mount) }
+            await denied(ENOTSUP) { _ = try await candidate.xattr(named: FSFileName(string: prepare + token), of: root) }
+            await denied(EROFS) { _ = try await create(candidate, root, "迟到的读写许可或nonce不能准备") }
+            try await candidate.deactivate(); candidate.teardown()
+            precondition(trace.factory == 0 && trace.checks == 0)
+        }
+        let modernUnwritableTrace = Trace(); modernUnwritableTrace.failure = EIO
+        let modernUnwritable = try volume(image, modernUnwritableTrace, legacy: false, load: rw, modernBlock: true)
+        let modernUnwritableRoot = try modernUnwritable.activate(taskOptions: [])
+        koio_trace_reset()
+        await denied(EIO) { _ = try await modernUnwritable.xattr(named: FSFileName(string: prepare + token), of: modernUnwritableRoot) }
+        modernUnwritableTrace.failure = 0
+        await denied(EIO) { _ = try await modernUnwritable.xattr(named: FSFileName(string: ready + token), of: modernUnwritableRoot) }
+        _ = try await modernUnwritable.attributes(FSItem.GetAttributesRequest(), of: modernUnwritableRoot)
+        try await modernUnwritable.deactivate(); modernUnwritable.teardown()
+        precondition(modernUnwritableTrace.factory == 0 && modernUnwritableTrace.checks == 1 && koio_trace_pwrites() == 0)
+        print("现代块资源收到mount回调仍待准备；后续RO、迟到选项、同步能力失败均拒绝写入")
         // 真实helper先fsync再正常unmount；不能跳过sync声称失败卷可清理。
         for reason in [NFSK_CHECK_DIRTY, NFSK_CHECK_HIBERNATED, NFSK_CHECK_JOURNAL, NFSK_CHECK_METADATA] {
             let trace = Trace(); let candidate = try volume(image, trace)
@@ -151,7 +215,9 @@ struct WriteReadyChecks {
         await denied { _ = try await loadedRO.xattr(named: FSFileName(string: prepare + token), of: loadedRORoot) }
         await denied(EROFS) { _ = try await create(loadedRO, loadedRORoot, "加载RO不得改为RW") }
         loadedRO.teardown(); precondition(loadedROTrace.factory == 0 && loadedROTrace.checks == 0)
-        let modernLoadTrace = Trace(); let modernLoad = try volume(image, modernLoadTrace, legacy: false, load: rw)
+        let modernLoadTrace = Trace()
+        let modernLoad = try volume(image, modernLoadTrace, legacy: false,
+            load: ["rw,writeflow-media-id=\(media)"], modernBlock: true)
         let modernLoadRoot = try modernLoad.activate(taskOptions: [])
         try modernLoad.mountVolume()
         _ = try await create(modernLoad, modernLoadRoot, "现代加载仍走原mount")
@@ -298,8 +364,8 @@ struct WriteReadyChecks {
         noGateVolume.teardown(); precondition(noGate.checks == 0 && noGate.factory == 0)
 
         for legacy in [false, true] {
-            let t = Trace(); let v = try volume(image, t, legacy: legacy)
-            let options = legacy ? ["rw,writeflow-media-id=\(media)"] : rw
+            let t = Trace(); let v = try volume(image, t, legacy: legacy, modernBlock: !legacy)
+            let options = ["rw,writeflow-media-id=\(media)"]
             let root = try v.activate(taskOptions: options)
             if !legacy { try v.mountVolume() }
             _ = try await create(v, root, legacy ? "无nonce仍延迟写" : "现代仍原写流程")

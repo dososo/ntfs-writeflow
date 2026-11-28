@@ -8,6 +8,11 @@ enum PrivilegedMountConfiguration {
     static let clientRequirement = "anchor apple generic and identifier \"com.blteam.ntfsworkbench\" and certificate leaf[subject.OU] = \"ALV8Y54GCY\""
     static let helperRequirement = "anchor apple generic and identifier \"com.blteam.ntfsworkbench.mount-helper\" and certificate leaf[subject.OU] = \"ALV8Y54GCY\""
 
+    static func readOnlyDiskArbitrationArguments(deviceID: String, mountPoint: String, mediaID: UInt64?) -> [String] {
+        let options = "nosuid,nodev,noowners" + (mediaID.map { ",writeflow-media-id=\($0)" } ?? "")
+        return ["mount", "readOnly", "nobrowse", "-mountOptions", options, "-mountPoint", mountPoint, deviceID]
+    }
+
     // 仅供应用识别候选路径；助手仍独立核验目录、所有权、介质与挂载实例。
     static func token(mountPoint: String, userID: UInt32) -> String? {
         let prefix = namespace + "/\(userID)/"
@@ -25,6 +30,11 @@ struct PrivilegedMountRequest: Codable, Sendable {
     let wholeMediaRegistryID: UInt64
     let mediaByteCount: Int64
     let readOnly: Bool
+}
+
+struct PrivilegedSystemReadOnlyUnmountRequest: Codable, Sendable {
+    let mount: PrivilegedMountRequest
+    let fileSystemIdentity: String
 }
 
 // 后端仅由可信服务按系统版本和访问模式选择，XPC请求不能指定。
@@ -66,6 +76,7 @@ struct PrivilegedEjectRequest: Codable, Sendable {
 @objc protocol PrivilegedMountProtocol {
     func mountLegacy(_ request: Data, handle: FileHandle, withReply reply: @escaping @Sendable (Data?, String?) -> Void)
     func mount(_ request: Data, withReply reply: @escaping @Sendable (Data?, String?) -> Void)
+    func unmountSystemReadOnly(_ request: Data, handle: FileHandle, withReply reply: @escaping @Sendable (String?) -> Void)
     func unmount(_ token: String, handle: FileHandle, withReply reply: @escaping @Sendable (String?) -> Void)
     func prepareEject(_ request: Data, handles: [FileHandle], withReply reply: @escaping @Sendable (String?) -> Void)
     func mountedVolumes(withReply reply: @escaping @Sendable (Data?, String?) -> Void)

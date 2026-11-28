@@ -24,18 +24,21 @@ final class PrivilegedMountEngine: @unchecked Sendable {
         if StorageBackend.requiresManagedMount { try namespace.requireNoPendingBridgeMount(for: request) }
         var ticket = try namespace.create(request)
         let path = try namespace.mountPoint(ticket.token)
+        let needsWriteProof = FSKitWriteReadiness.requires(backend: ticket.backend ?? .fsKit, readOnly: request.readOnly)
         var bridgeCommandSucceeded = false
         do {
             try media.validate(request)
+            if needsWriteProof || (usesBridge && ticket.backend != .nativeReadOnly) {
+                let runtime = try namespace.runtimeDirectory(for: ticket)
+                defer { close(runtime) }
+                _ = try LegacyRuntime.prepareMountHelper(in: runtime, userID: userID, token: ticket.token)
+                try media.validate(request)
+            }
             if ticket.backend == .nativeReadOnly {
                 let invocation = try NativeReadOnlyMount.invocation(request, userID: userID, token: ticket.token)
                 _ = try HelperCommand.runBridge(invocation.0, invocation.1)
                 bridgeCommandSucceeded = true
             } else if usesBridge {
-                let runtime = try namespace.runtimeDirectory(for: ticket)
-                defer { close(runtime) }
-                _ = try LegacyRuntime.prepareMountHelper(in: runtime, userID: userID, token: ticket.token)
-                try media.validate(request)
                 let invocation = try FSKitMountBridge.invocation(for: ticket)
                 _ = try HelperCommand.runBridge(invocation.0, invocation.1)
                 bridgeCommandSucceeded = true
@@ -54,7 +57,7 @@ final class PrivilegedMountEngine: @unchecked Sendable {
                 throw HelperFailure(message: "实际访问模式与请求不符，未报告挂载成功；可刷新后正常卸载此卷。")
             }
             var writeReady: Bool?
-            if mounted.type == "blntfs", FSKitWriteReadiness.requires(backend: ticket.backend ?? .fsKit, readOnly: request.readOnly) {
+            if needsWriteProof {
                 try verifyWriteReadiness(ticket, namespace: namespace, mounted: mounted, preparing: true)
                 writeReady = true
             }
@@ -117,11 +120,12 @@ final class PrivilegedMountEngine: @unchecked Sendable {
         let path = try namespace.mountPoint(token)
         let descriptor = handle.fileDescriptor
         try Self.validateUnmountDescriptor(descriptor, expected: before)
-        let lease: HelperNamespace.UnmountLease?
-        if #available(macOS 26.0, *) { lease = nil }
-        else { lease = try namespace.unmountLease(for: ticket) }
-        try ManagedUnmount.synchronizeAndUnmount(descriptor: descriptor, expected: before, legacyLease: lease,
-            validateMedia: { try HelperMedia(ticket.request).validate(ticket.request) })
+        // 准备子进程超时后仍可能持原卷租约，正常卸载须等它释放。
+        let lease = try namespace.unmountLease(for: ticket)
+        try withExtendedLifetime(lease) {
+            try ManagedUnmount.synchronizeAndUnmount(descriptor: descriptor, expected: before, legacyLease: lease,
+                validateMedia: { try HelperMedia(ticket.request).validate(ticket.request) })
+        }
         guard MountedFileSystemReader.read(path: path)?.identity != before.identity else {
             throw HelperFailure(message: "系统仍报告原挂载实例，未确认卸载完成。")
         }
@@ -196,6 +200,60 @@ final class PrivilegedMountEngine: @unchecked Sendable {
             }
         }
         try HelperEject(request: request, userID: userID).prepare(handles: handles)
+    }
+
+    func unmountSystemReadOnly(_ data: Data, handle: FileHandle, userID: UInt32) throws {
+        guard #available(macOS 26.0, *) else {
+            throw HelperFailure(message: "此系统请在磁盘工具正常卸载该卷，再返回 NTFS 畅写读写挂载。")
+        }
+        guard data.count <= 4096 else { throw HelperFailure(message: "只读卷卸载请求过大。") }
+        let request = try JSONDecoder().decode(PrivilegedSystemReadOnlyUnmountRequest.self, from: data)
+        let mountRequest = request.mount
+        guard !mountRequest.readOnly, !request.fileSystemIdentity.isEmpty else {
+            throw HelperFailure(message: "切换请求缺少原挂载实例或不是读写请求。")
+        }
+        let media = try HelperMedia(mountRequest)
+        let descriptor = handle.fileDescriptor
+        let expected = try Self.systemReadOnlyMount(request, userID: userID, volume: media.volume,
+            mounts: MountedFileSystemReader.deviceMounts(mountRequest.deviceID))
+        guard MountedFileSystemReader.read(path: expected.mountPoint) == expected,
+              fcntl(descriptor, F_SETFD, FD_CLOEXEC) == 0 else {
+            throw HelperFailure(message: "无法确认原挂载路径或保护接收的挂载句柄，已停止卸载。")
+        }
+        try Self.validateUnmountDescriptor(descriptor, expected: expected)
+        let namespace = try HelperNamespace(userID: userID)
+        try namespace.requireNoPendingBridgeMount(for: mountRequest)
+        try media.validate(mountRequest)
+        guard try MountedFileSystemReader.deviceMounts(mountRequest.deviceID) == [expected] else {
+            throw HelperFailure(message: "原挂载实例或数量已经变化，已停止卸载。")
+        }
+        try ManagedUnmount.synchronizeAndUnmount(descriptor: descriptor, expected: expected,
+            legacyLease: nil, validateMedia: { try media.validate(mountRequest) })
+        try media.validate(mountRequest)
+        guard try !MountedFileSystemReader.deviceMounts(mountRequest.deviceID).contains(where: {
+            $0.identity == expected.identity
+        }) else {
+            throw HelperFailure(message: "系统仍报告原只读挂载实例，未确认卸载完成。")
+        }
+    }
+
+    static func systemReadOnlyMount(_ request: PrivilegedSystemReadOnlyUnmountRequest, userID: UInt32,
+                                    volume: VolumeRecord, mounts: [MountedFileSystem]) throws -> MountedFileSystem {
+        let prefix = "/Volumes/"
+        guard userID >= 501, userID != UInt32.max, !request.mount.readOnly,
+              volume.id == request.mount.deviceID, volume.isNTFS,
+              volume.isInternal == false, volume.writableMedia == true, mounts.count == 1, let mounted = mounts.first,
+              mounted.type == "ntfs", mounted.ownerID == 0 || mounted.ownerID == userID, mounted.isReadOnly,
+              mounted.source == "/dev/\(request.mount.deviceID)", !mounted.identity.isEmpty,
+              mounted.identity == request.fileSystemIdentity, mounted.mountPoint == volume.mountPoint,
+              mounted.mountPoint.hasPrefix(prefix) else {
+            throw HelperFailure(message: "未确认原来的外置系统只读 NTFS 挂载，已停止切换。")
+        }
+        let name = mounted.mountPoint.dropFirst(prefix.count)
+        guard !name.isEmpty, !name.contains("/"), name != ".", name != ".." else {
+            throw HelperFailure(message: "原挂载不在标准的外置卷位置，请通过原工具正常卸载。")
+        }
+        return mounted
     }
 
     static func loadTicketIfMounted(at path: String, load: () throws -> HelperTicket) throws -> HelperTicket? {
@@ -283,6 +341,17 @@ private final class PrivilegedMountEndpoint: NSObject, PrivilegedMountProtocol, 
             defer { try? handle.close() }
             do { reply(try self.engine.mountLegacy(request, handle: handle, userID: self.userID), nil) }
             catch { reply(nil, error.localizedDescription) }
+        }
+    }
+
+    func unmountSystemReadOnly(_ request: Data, handle: FileHandle, withReply reply: @escaping @Sendable (String?) -> Void) {
+        engine.queue.async {
+            let error: String? = {
+                defer { try? handle.close() }
+                do { try self.engine.unmountSystemReadOnly(request, handle: handle, userID: self.userID); return nil }
+                catch { return error.localizedDescription }
+            }()
+            reply(error)
         }
     }
 

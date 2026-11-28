@@ -15,7 +15,8 @@ enum HelperCommand {
             throw HelperFailure(message: "挂载调用参数无效。")
         }
         let path = PrivilegedMountConfiguration.namespace + "/\(userID)/\(token)/volume"
-        let options = "\(request.readOnly ? "ro" : "rw"),nosuid,nodev,noowners,nobrowse,writeflow-media-id=\(request.mediaRegistryID)"
+        var options = "\(request.readOnly ? "ro" : "rw"),nosuid,nodev,noowners,nobrowse,writeflow-media-id=\(request.mediaRegistryID)"
+        if !request.readOnly { options += "," + (try FSKitWriteReadiness.option(token: token)) }
         return ["-F", "-t", "blntfs", "-o", options, "/dev/\(request.deviceID)", path]
     }
 
@@ -140,9 +141,7 @@ enum FSKitMountBridge {
 
     static func systemArguments(for ticket: HelperTicket) throws -> [String] {
         _ = try arguments(for: ticket)
-        var values = try HelperCommand.systemMountArguments(ticket.request, userID: ticket.userID, token: ticket.token)
-        if !ticket.request.readOnly { values[4] += "," + (try FSKitWriteReadiness.option(token: ticket.token)) }
-        return values
+        return try HelperCommand.systemMountArguments(ticket.request, userID: ticket.userID, token: ticket.token)
     }
 
     static func invocation(for ticket: HelperTicket) throws -> (String, [String]) {
@@ -187,8 +186,8 @@ enum NativeReadOnlyMount {
         }
         _ = try HelperCommand.systemMountArguments(request, userID: userID, token: token)
         let path = PrivilegedMountConfiguration.namespace + "/\(userID)/\(token)/volume"
-        return ("/usr/sbin/diskutil", ["mount", "readOnly", "nobrowse", "-mountOptions", "nosuid,nodev,noowners",
-                                      "-mountPoint", path, request.deviceID])
+        return ("/usr/sbin/diskutil", PrivilegedMountConfiguration.readOnlyDiskArbitrationArguments(
+            deviceID: request.deviceID, mountPoint: path, mediaID: nil))
     }
 
     static func verifyExpected(ticket: HelperTicket, mounted: MountedFileSystem) throws {
@@ -203,8 +202,7 @@ enum NativeReadOnlyMount {
     }
 
     static func verifyFlags(_ flags: UInt32) throws {
-        let required = UInt32(MNT_RDONLY | MNT_NOSUID | MNT_NODEV | MNT_DONTBROWSE | MNT_IGNORE_OWNERSHIP)
-        guard flags & required == required else { throw HelperFailure(message: "原生只读挂载的内核只读或安全标志不完整，未报告成功；请刷新后正常卸载。") }
+        guard MountedFileSystemReader.hasReadOnlyMountFlags(flags) else { throw HelperFailure(message: "原生只读挂载的内核只读或安全标志不完整，未报告成功；请刷新后正常卸载。") }
     }
 
     static func verifyDescriptor(_ descriptor: Int32, ticket: HelperTicket, expected: MountedFileSystem) throws {

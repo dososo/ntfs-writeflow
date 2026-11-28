@@ -22,6 +22,13 @@ enum PrivilegedMountClient {
         return try decode(PrivilegedMountResult.self, from: reply)
     }
 
+    static func unmountSystemReadOnly(_ request: PrivilegedSystemReadOnlyUnmountRequest, handle: FileHandle) async throws {
+        let data = try JSONEncoder().encode(request)
+        _ = try await call { service, finish in
+            service.unmountSystemReadOnly(data, handle: handle) { error in finish(Data(), error) }
+        }
+    }
+
     static func mountLegacy(_ request: PrivilegedMountRequest, handle: FileHandle) async throws -> PrivilegedMountResult {
         let data = try JSONEncoder().encode(request)
         let reply = try await call { service, finish in service.mountLegacy(data, handle: handle, withReply: finish) }
@@ -34,8 +41,10 @@ enum PrivilegedMountClient {
         }
     }
 
-    static func mountedVolumes() async throws -> [PrivilegedMountResult] {
-        let data = try await call(timeout: 2) { service, finish in service.mountedVolumes(withReply: finish) }
+    static func mountedVolumes(expectedCount: Int) async throws -> [PrivilegedMountResult] {
+        // 助手串行核验各卷。每卷的有界属性查询之外还需要签名和介质复核。
+        let timeout = min(90, 2 + 2 * TimeInterval(max(expectedCount, 1)))
+        let data = try await call(timeout: timeout) { service, finish in service.mountedVolumes(withReply: finish) }
         return try decode([PrivilegedMountResult].self, from: data)
     }
 

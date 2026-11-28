@@ -60,6 +60,11 @@ import Darwin
         let invocation = try NativeReadOnlyMount.invocation(request, userID: 501, token: token, on: version)
         check(invocation.0 == "/usr/sbin/diskutil" && invocation.1 == ["mount", "readOnly", "nobrowse", "-mountOptions",
             "nosuid,nodev,noowners", "-mountPoint", path, "disk99s1"], "固定原生命令不接受类型、额外选项、用户路径或FSKit介质私有选项")
+        let frontPath = "/private/tmp/ntfs-writeflow-501/" + token
+        check(PrivilegedMountConfiguration.readOnlyDiskArbitrationArguments(deviceID: "disk99s1",
+            mountPoint: frontPath, mediaID: 123) == ["mount", "readOnly", "nobrowse", "-mountOptions",
+            "nosuid,nodev,noowners,writeflow-media-id=123", "-mountPoint", frontPath, "disk99s1"],
+            "前台只读经磁盘仲裁并保留介质身份参数")
         for minor in [0, 3] {
             let extended = try NativeReadOnlyMount.invocation(request, userID: 501, token: token,
                 on: .init(majorVersion: 26, minorVersion: minor, patchVersion: 0))

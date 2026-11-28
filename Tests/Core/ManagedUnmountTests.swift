@@ -24,6 +24,60 @@ import Darwin
                 identity: identity, ownerID: owner, isReadOnly: readOnly)
         }
         let expected = mounted()
+        let systemUnmount = PrivilegedSystemReadOnlyUnmountRequest(mount: request, fileSystemIdentity: "30:40")
+        let systemPath = "/Volumes/只读测试卷"
+        func externalMount(type: String = "ntfs", source: String = "/dev/disk9999s1",
+                           path: String = systemPath, identity: String = "30:40",
+                           owner: UInt32 = 0, readOnly: Bool = true) -> MountedFileSystem {
+            MountedFileSystem(type: type, source: source, mountPoint: path, identity: identity, ownerID: owner,
+                              isReadOnly: readOnly)
+        }
+        let systemMount = externalMount()
+        func volume(path: String = systemPath, internalDisk: Bool = false, writable: Bool = true) -> VolumeRecord {
+            VolumeRecord(info: ["DeviceIdentifier": "disk9999s1", "FilesystemType": "ntfs", "MountPoint": path,
+                                "Internal": internalDisk, "WritableMedia": writable])!
+        }
+        let authenticatedUser: UInt32 = 501
+        for owner: UInt32 in [0, authenticatedUser] {
+            let original = externalMount(owner: owner)
+            let selected = try PrivilegedMountEngine.systemReadOnlyMount(systemUnmount, userID: authenticatedUser,
+                volume: volume(), mounts: [original])
+            check(selected == original, "接受精确匹配的系统或当前用户所有的外置原生只读实例")
+        }
+        for unauthenticatedUser: UInt32 in [0, 500, UInt32.max] {
+            rejected("拒绝不属于有效已登录用户范围的卸载请求") {
+                _ = try PrivilegedMountEngine.systemReadOnlyMount(systemUnmount, userID: unauthenticatedUser,
+                    volume: volume(), mounts: [systemMount])
+            }
+        }
+        let forbiddenRequest = PrivilegedSystemReadOnlyUnmountRequest(mount: PrivilegedMountRequest(deviceID: request.deviceID,
+            mediaRegistryID: request.mediaRegistryID, wholeMediaRegistryID: request.wholeMediaRegistryID,
+            mediaByteCount: request.mediaByteCount, readOnly: true), fileSystemIdentity: systemMount.identity)
+        rejected("拒绝将单卷切换入口用于只读请求") {
+            _ = try PrivilegedMountEngine.systemReadOnlyMount(forbiddenRequest, userID: authenticatedUser,
+                volume: volume(), mounts: [systemMount])
+        }
+        for invalid in [externalMount(type: "macfuse"), externalMount(source: "/dev/disk9999s2"),
+                        externalMount(path: "/"), externalMount(path: path), externalMount(path: "/Volumes/a/b"),
+                        externalMount(path: "/Volumes/."), externalMount(path: "/Volumes/.."),
+                        externalMount(identity: "31:40"), externalMount(owner: 502), externalMount(readOnly: false)] {
+            rejected("拒绝第三方、错设备、保护或嵌套路径、换挂载实例、其他用户及可写挂载") {
+                _ = try PrivilegedMountEngine.systemReadOnlyMount(systemUnmount, userID: authenticatedUser,
+                    volume: volume(path: invalid.mountPoint), mounts: [invalid])
+            }
+        }
+        for invalid in [volume(path: "/Volumes/另一个卷"), volume(internalDisk: true), volume(writable: false)] {
+            rejected("拒绝路径变化、内部盘和介质只读") {
+                _ = try PrivilegedMountEngine.systemReadOnlyMount(systemUnmount, userID: authenticatedUser,
+                    volume: invalid, mounts: [systemMount])
+            }
+        }
+        for invalid in [[], [systemMount, systemMount]] {
+            rejected("拒绝未挂载或重复实例") {
+                _ = try PrivilegedMountEngine.systemReadOnlyMount(systemUnmount, userID: authenticatedUser,
+                    volume: volume(), mounts: invalid)
+            }
+        }
         try ManagedUnmount.verifyMount(ticket: ticket, expected: expected)
         check(true, "仅接受当前凭据对应的系统自有挂载")
         let legacy = MountedFileSystem(type: "macfuse", source: expected.source, mountPoint: path,

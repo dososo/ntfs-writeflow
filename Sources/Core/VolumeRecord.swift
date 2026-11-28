@@ -25,8 +25,7 @@ enum StorageBackend: String, Sendable {
         version.majorVersion < 26 || (version.majorVersion == 26 && version.minorVersion < 4)
     }
     static func requiresWriteReadiness(on version: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) -> Bool {
-        version.majorVersion < 26 && (version.majorVersion > 15 ||
-            (version.majorVersion == 15 && version.minorVersion >= 4))
+        select(major: version.majorVersion, minor: version.minorVersion) == .fsKit
     }
     var title: String { self == .fsKit ? "FSKit" : "macFUSE 兼容后端" }
 }
@@ -139,6 +138,7 @@ struct VolumeRecord: Identifiable, Equatable, Sendable {
             if needsWriteReadiness && writeReady != true { return .writeNotReady }
             return mountedFileSystem.isReadOnly ? .readOnly : .readWrite
         }
+        if isNTFS && writeReadinessRequired { return .unknown }
         if writableVolume == false || writableMedia == false { return .readOnly }
         if writableVolume == true { return .readWrite }
         return .unknown
@@ -146,7 +146,6 @@ struct VolumeRecord: Identifiable, Equatable, Sendable {
 
     var needsWriteReadiness: Bool {
         writeReadinessRequired && mountedFileSystem?.type == "blntfs"
-            && mountedFileSystem?.ownerID == 0 && mountedFileSystem?.managedToken != nil
             && mountedFileSystem?.isReadOnly == false
     }
 
@@ -188,6 +187,15 @@ struct VolumeRecord: Identifiable, Equatable, Sendable {
     var canOfferUnmount: Bool {
         isInternal == false && isMountedByWriteFlow && mediaRegistryID != nil
             && wholeMediaRegistryID != nil
+    }
+
+    func canSwitchSystemReadOnlyToReadWrite(userID: UInt32) -> Bool {
+        guard userID >= 501, userID != UInt32.max, mountOrigin == .systemReadOnly, writableMedia == true, mediaByteCount > 0,
+              (mediaRegistryID ?? 0) > 0, (wholeMediaRegistryID ?? 0) > 0,
+              let mount = verifiedMount, mount.type == "ntfs", mount.ownerID == 0 || mount.ownerID == userID,
+              !mount.identity.isEmpty else { return false }
+        let name = mount.mountPoint.dropFirst("/Volumes/".count)
+        return !name.isEmpty && !name.contains("/") && name != "." && name != ".."
     }
 
     func matchesMediaIdentity(of other: VolumeRecord) -> Bool {

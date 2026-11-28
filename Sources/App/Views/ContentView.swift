@@ -5,6 +5,7 @@ struct ContentView: View {
     @ObservedObject var model: AppModel
     @Environment(\.openWindow) private var openWindow
     @State private var ejectTarget: VolumeRecord?
+    @State private var readWriteSwitchTarget: VolumeRecord?
 
     var body: some View {
         NavigationSplitView {
@@ -55,6 +56,7 @@ struct ContentView: View {
                         unmount: { Task { await model.unmount(volume) } },
                         refresh: { Task { await model.refresh() } },
                         openDiskUtility: openDiskUtility,
+                        switchToReadWrite: model.canSwitchToReadWrite(volume) ? { readWriteSwitchTarget = volume } : nil,
                         autoMode: model.autoMode(for: volume),
                         canRememberAutoWrite: model.canRememberAutoWrite(volume),
                         autoStatus: model.autoStatus,
@@ -91,6 +93,14 @@ struct ContentView: View {
                 Button("取消", role: .cancel) {}
             } message: { target in
                 Text("将弹出“\(target.name)”所在的整块磁盘及其所有分卷。请先保存正在编辑的文件。")
+            }
+        .alert("切换为畅写读写？", isPresented: Binding(
+            get: { readWriteSwitchTarget != nil },
+            set: { if !$0 { readWriteSwitchTarget = nil } }), presenting: readWriteSwitchTarget) { target in
+                Button("切换") { Task { await model.switchToReadWrite(target) } }
+                Button("取消", role: .cancel) {}
+            } message: { target in
+                Text("将先正常卸载“\(target.name)”，再尝试由 NTFS 畅写读写挂载。请先保存文件并关闭正在使用此卷的程序，保持硬盘连接。")
             }
     }
 

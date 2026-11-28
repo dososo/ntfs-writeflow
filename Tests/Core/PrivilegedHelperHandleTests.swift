@@ -24,6 +24,18 @@ private final class HandleReceiver: NSObject, PrivilegedMountProtocol, @unchecke
     }
 
     func mount(_ request: Data, withReply reply: @escaping @Sendable (Data?, String?) -> Void) { reply(nil, "测试不挂载") }
+    func unmountSystemReadOnly(_ request: Data, handle: FileHandle, withReply reply: @escaping @Sendable (String?) -> Void) {
+        DispatchQueue.global().async {
+            defer { try? handle.close() }
+            do {
+                guard handle.fileDescriptor != self.senderDescriptor, request == Data("仅测试只读卸载句柄".utf8) else {
+                    throw HelperFailure(message: "卸载入口没有收到独立描述符或请求字节不符")
+                }
+                try PrivilegedMountEngine.validateUnmountDescriptor(handle.fileDescriptor, expected: self.expected)
+                reply(nil)
+            } catch { reply(error.localizedDescription) }
+        }
+    }
     func prepareEject(_ request: Data, handles: [FileHandle], withReply reply: @escaping @Sendable (String?) -> Void) {
         DispatchQueue.global().async {
             var failure: String?
@@ -144,6 +156,12 @@ private final class TransferReply: @unchecked Sendable {
         check(fcntl(rootDescriptor, F_GETFL) >= 0, "数组接收端关闭副本不得关闭原始句柄")
         try PrivilegedMountEngine.validateUnmountDescriptor(rootDescriptor, expected: root)
         count += 1
+        let nativeReply = TransferReply()
+        let nativeProxy = connection.remoteObjectProxyWithErrorHandler { nativeReply.finish($0.localizedDescription) } as! PrivilegedMountProtocol
+        nativeProxy.unmountSystemReadOnly(Data("仅测试只读卸载句柄".utf8), handle: rootHandle) { nativeReply.finish($0) }
+        check(nativeReply.semaphore.wait(timeout: .now() + 10) == .success, "只读卷卸载入口必须收到真实XPC回复")
+        check(nativeReply.error == nil, "只读卷卸载句柄传输失败：\(nativeReply.error ?? "")")
+        check(fcntl(rootDescriptor, F_GETFL) >= 0, "只读卷卸载接收端关闭副本不得关闭发送端原句柄")
         let nullDescriptor = open("/dev/null", O_RDWR | O_NOFOLLOW | O_CLOEXEC)
         check(nullDescriptor >= 0, "仅打开无磁盘的普通字符设备")
         let nullHandle = FileHandle(fileDescriptor: nullDescriptor, closeOnDealloc: true)

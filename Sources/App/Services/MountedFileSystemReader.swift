@@ -16,6 +16,17 @@ enum MountedFileSystemReader {
         return decode(status)
     }
 
+    static func matchesReadOnlyMount(descriptor: Int32, expected: MountedFileSystem) -> Bool {
+        var status = statfs()
+        return fstatfs(descriptor, &status) == 0 && hasReadOnlyMountFlags(status.f_flags)
+            && decode(status) == expected
+    }
+
+    static func hasReadOnlyMountFlags(_ flags: UInt32) -> Bool {
+        let required = UInt32(MNT_RDONLY | MNT_NOSUID | MNT_NODEV | MNT_DONTBROWSE | MNT_IGNORE_OWNERSHIP)
+        return flags & required == required
+    }
+
     // 兼容FUSE卷可能不出现在diskutil的MountPoint；仅接纳本用户root专用路径。
     static func managedMount(in mounts: [MountedFileSystem], deviceID: String, userID: UInt32) throws -> MountedFileSystem? {
         let candidates = mounts.filter {
