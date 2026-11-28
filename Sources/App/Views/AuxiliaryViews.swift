@@ -17,7 +17,7 @@ struct DiagnosticsView: View {
                         .foregroundStyle(.secondary)
                 }
                 Section("本地诊断") {
-                    Text("仅导出系统版本、扩展状态和统计数量，不包含卷名、路径、卷标识、账户或用户文件。")
+                    Text("报告保存在你选择的位置，包含应用和系统版本、扩展与管理员服务状态、磁盘统计，以及所选 NTFS 卷的挂载状态和最近手动操作摘要。报告省略卷名、路径、介质标识、账户、文件内容和系统原始错误。")
                         .foregroundStyle(.secondary)
                     HStack {
                         Button("重新查询") { Task { await model.refresh() } }.disabled(model.isBusy)
