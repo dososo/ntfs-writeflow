@@ -22,8 +22,8 @@ import Darwin
                 "后端只能由系统\(major).\(minor)与只读请求\(readOnly)派生")
         }
         for (major, minor, readOnly, expected) in [(15, 4, true, true), (15, 4, false, true),
-            (26, 0, true, true), (26, 3, true, true), (26, 3, false, false), (26, 4, true, true), (26, 4, false, false)] {
-            check(DiskArbitrationReadOnlyMount.requiresBoundedCommand(readOnly: readOnly,
+            (26, 0, true, true), (26, 3, true, true), (26, 3, false, false), (26, 4, true, false)] {
+            check(NativeReadOnlyMount.requiresBoundedCommand(readOnly: readOnly,
                 on: .init(majorVersion: major, minorVersion: minor, patchVersion: 0)) == expected,
                 "\(major).\(minor)只读\(readOnly)的命令执行与未知保留采用有界策略\(expected)")
         }
@@ -36,7 +36,7 @@ import Darwin
             request: PrivilegedMountRequest(deviceID: "disk99s1", mediaRegistryID: 123, wholeMediaRegistryID: 122,
                 mediaByteCount: 134_217_728, readOnly: true), backend: .nativeReadOnly)
         check(StorageBackend.requiresManagedMount(on: .init(majorVersion: 26, minorVersion: 3, patchVersion: 0)) &&
-              !DiskArbitrationReadOnlyMount.requiresBoundedCommand(readOnly: false, on: .init(majorVersion: 26, minorVersion: 3, patchVersion: 0)),
+              !NativeReadOnlyMount.requiresBoundedCommand(readOnly: false, on: .init(majorVersion: 26, minorVersion: 3, patchVersion: 0)),
               "26.3下一次RW必须先经helper扫描，但RW命令与旧runner保持不变")
         rejected("26.3跨模式RW必须拒绝旧RO的跨UID同whole未决票据") {
             try HelperNamespace.requireNoPendingBridgeTicket(pending, wholeMediaRegistryID: 122)
@@ -53,61 +53,52 @@ import Darwin
                 identity: identity, ownerID: owner, isReadOnly: ro)
         }
         let expected = mounted()
-        try DiskArbitrationReadOnlyMount.verifyExpected(ticket: ticket, mounted: expected)
+        try NativeReadOnlyMount.verifyExpected(ticket: ticket, mounted: expected)
         try ManagedUnmount.verifyMount(ticket: ticket, expected: expected)
         check(PrivilegedMountEngine.matchesOwnedMount(ticket, path: path, mounted: expected),
               "原生RO需root私有路径与持久票据后端证明，正常卸载沿用严格门禁")
-        let invocation = try DiskArbitrationReadOnlyMount.invocation(request, userID: 501, token: token, on: version)
+        let invocation = try NativeReadOnlyMount.invocation(request, userID: 501, token: token, on: version)
         check(invocation.0 == "/usr/sbin/diskutil" && invocation.1 == ["mount", "readOnly", "nobrowse", "-mountOptions",
             "nosuid,nodev,noowners", "-mountPoint", path, "disk99s1"], "固定原生命令不接受类型、额外选项、用户路径或FSKit介质私有选项")
+        let frontPath = "/private/tmp/ntfs-writeflow-501/" + token
+        check(PrivilegedMountConfiguration.readOnlyDiskArbitrationArguments(deviceID: "disk99s1",
+            mountPoint: frontPath, mediaID: 123) == ["mount", "readOnly", "nobrowse", "-mountOptions",
+            "nosuid,nodev,noowners,writeflow-media-id=123", "-mountPoint", frontPath, "disk99s1"],
+            "前台只读经磁盘仲裁并保留介质身份参数")
         for minor in [0, 3] {
-            let extended = try DiskArbitrationReadOnlyMount.invocation(request, userID: 501, token: token,
+            let extended = try NativeReadOnlyMount.invocation(request, userID: 501, token: token,
                 on: .init(majorVersion: 26, minorVersion: minor, patchVersion: 0))
             check(extended.0 == invocation.0 && extended.1 == invocation.1,
                   "26.\(minor)原生RO仍走同一固定系统命令，只有策略验证而非真实系统验收")
             let pending = HelperTicket(userID: 502, token: token, request: request, backend: .nativeReadOnly)
-            if DiskArbitrationReadOnlyMount.requiresBoundedCommand(readOnly: true,
+            if NativeReadOnlyMount.requiresBoundedCommand(readOnly: true,
                 on: .init(majorVersion: 26, minorVersion: minor, patchVersion: 0)) {
                 rejected("26.\(minor)原生RO建票据前拒绝跨UID同whole未决票据") {
                     try HelperNamespace.requireNoPendingBridgeTicket(pending, wholeMediaRegistryID: request.wholeMediaRegistryID)
                 }
             } else { fatalError("26.0～26.3原生RO不能跳过未决扫描") }
         }
-        rejected("macFUSE 版本不能使用磁盘仲裁只读路径") {
-            _ = try DiskArbitrationReadOnlyMount.invocation(request, userID: 501, token: token,
-                on: .init(majorVersion: 15, minorVersion: 3, patchVersion: 0))
-        }
-        let modern = OperatingSystemVersion(majorVersion: 26, minorVersion: 4, patchVersion: 0)
-        let modernInvocation = try DiskArbitrationReadOnlyMount.invocation(request, userID: 501, token: token, on: modern)
-        check(modernInvocation.0 == invocation.0 && modernInvocation.1 == ["mount", "readOnly", "nobrowse",
-            "-mountOptions", "nosuid,nodev,noowners,writeflow-media-id=123", "-mountPoint", path, "disk99s1"],
-            "现代只读经磁盘仲裁并保留介质身份参数")
-        check(DiskArbitrationReadOnlyMount.requiresBoundedCommand(readOnly: true, on: modern),
-              "现代管理员只读保留有界执行和未决票据")
-        let modernTicket = HelperTicket(userID: 501, token: token, request: request,
-            fileSystemIdentity: "1:2", backend: .fsKit)
-        try DiskArbitrationReadOnlyMount.verifyExpected(ticket: modernTicket, mounted: mounted(type: "blntfs"))
-        rejected("现代只读仍拒绝错选的原生或第三方驱动") {
-            try DiskArbitrationReadOnlyMount.verifyExpected(ticket: modernTicket, mounted: expected)
-        }
-        rejected("现代只读仍拒绝缺少内核只读标志") {
-            try DiskArbitrationReadOnlyMount.verifyExpected(ticket: modernTicket, mounted: mounted(type: "blntfs", ro: false))
+        for version in [OperatingSystemVersion(majorVersion: 15, minorVersion: 3, patchVersion: 0),
+                        OperatingSystemVersion(majorVersion: 26, minorVersion: 4, patchVersion: 0)] {
+            rejected("平台不适用不能选择原生RO") {
+                _ = try NativeReadOnlyMount.invocation(request, userID: 501, token: token, on: version)
+            }
         }
         let writable = PrivilegedMountRequest(deviceID: request.deviceID, mediaRegistryID: 123,
             wholeMediaRegistryID: 122, mediaByteCount: request.mediaByteCount, readOnly: false)
         rejected("读写请求不能经原生只读路由") {
-            _ = try DiskArbitrationReadOnlyMount.invocation(writable, userID: 501, token: token, on: version)
+            _ = try NativeReadOnlyMount.invocation(writable, userID: 501, token: token, on: version)
         }
         for (uid, value): (UInt32, String) in [(0, token), (.max, token), (501, "../其他")] {
             rejected("无效用户或token不能进入原生命令") {
-                _ = try DiskArbitrationReadOnlyMount.invocation(request, userID: uid, token: value, on: version)
+                _ = try NativeReadOnlyMount.invocation(request, userID: uid, token: value, on: version)
             }
         }
         for invalid in [mounted(type: "blntfs"), mounted(type: "macfuse"), mounted(ro: false), mounted(owner: 501),
             mounted(at: "/Volumes/其他卷"), mounted(at: path + "/"), mounted(at: path.replacingOccurrences(of: "/501/", with: "/502/")),
             mounted(source: "/dev/disk99s2"), mounted(identity: "其他实例")] {
             rejected("原生RO错误类型、模式、所有者、路径、介质或实例拒绝") {
-                try DiskArbitrationReadOnlyMount.verifyExpected(ticket: ticket, mounted: invalid)
+                try NativeReadOnlyMount.verifyExpected(ticket: ticket, mounted: invalid)
             }
         }
         for backend: PrivilegedMountBackend? in [nil, .fsKit, .macFUSE] {
@@ -120,14 +111,13 @@ import Darwin
         check(!PrivilegedMountEngine.matchesOwnedMount(wrongRequest, path: path, mounted: expected), "原生后端不能伪装读写请求")
         let rootTicket = HelperTicket(userID: 0, token: token, request: request, fileSystemIdentity: "1:2", backend: .nativeReadOnly)
         rejected("无效UID票据即便路径数字匹配也不能证明原生RO") {
-            try DiskArbitrationReadOnlyMount.verifyExpected(ticket: rootTicket, mounted: mounted(at: path.replacingOccurrences(of: "/501/", with: "/0/")))
+            try NativeReadOnlyMount.verifyExpected(ticket: rootTicket, mounted: mounted(at: path.replacingOccurrences(of: "/501/", with: "/0/")))
         }
         let required = UInt32(MNT_RDONLY | MNT_NOSUID | MNT_NODEV | MNT_DONTBROWSE | MNT_IGNORE_OWNERSHIP)
-        check(MountedFileSystemReader.hasReadOnlyMountFlags(required | UInt32(MNT_LOCAL | MNT_NOATIME)),
-              "内核回读同时确认RO与四项安全标志，不只相信命令退出0")
+        try NativeReadOnlyMount.verifyFlags(required | UInt32(MNT_LOCAL | MNT_NOATIME))
+        checks.append("内核回读同时确认RO与四项安全标志，不只相信命令退出0")
         for flag in [MNT_RDONLY, MNT_NOSUID, MNT_NODEV, MNT_DONTBROWSE, MNT_IGNORE_OWNERSHIP] {
-            check(!MountedFileSystemReader.hasReadOnlyMountFlags(required & ~UInt32(flag)),
-                  "缺少内核安全位\(flag)不能报挂载成功")
+            rejected("缺少内核安全位\(flag)不能报挂载成功") { try NativeReadOnlyMount.verifyFlags(required & ~UInt32(flag)) }
         }
         let directory = "/private/tmp/WriteFlow-原生只读FD-\(UUID().uuidString)"
         precondition(mkdir(directory, 0o700) == 0)
@@ -136,9 +126,9 @@ import Darwin
         precondition(fd >= 0)
         defer { close(fd) }
         rejected("真实自有普通目录FD不能冒充root挂载根") {
-            try DiskArbitrationReadOnlyMount.verifyDescriptor(fd, ticket: ticket, expected: expected)
+            try NativeReadOnlyMount.verifyDescriptor(fd, ticket: ticket, expected: expected)
         }
-        rejected("无效FD不能绕过根路径检查") { try DiskArbitrationReadOnlyMount.verifyDescriptor(-1, ticket: ticket, expected: expected) }
+        rejected("无效FD不能绕过根路径检查") { try NativeReadOnlyMount.verifyDescriptor(-1, ticket: ticket, expected: expected) }
         var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(ticket)) as! [String: Any]
         json.removeValue(forKey: "backend")
         let old = try JSONDecoder().decode(HelperTicket.self, from: JSONSerialization.data(withJSONObject: json))

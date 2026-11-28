@@ -11,7 +11,7 @@ import Foundation
         ]
         func record(_ changes: [String: Any] = [:], mediaID: UInt64? = 101, wholeID: UInt64? = 100) -> VolumeRecord {
             VolumeRecord(info: base.merging(changes, uniquingKeysWith: { _, new in new }),
-                         mediaRegistryID: mediaID, wholeMediaRegistryID: wholeID)!
+                         mediaRegistryID: mediaID, wholeMediaRegistryID: wholeID, writeReadinessRequired: false)!
         }
         let ntfs = record()
         check(ntfs.isNTFS && ntfs.access == .readWrite, "NTFS 可写状态")

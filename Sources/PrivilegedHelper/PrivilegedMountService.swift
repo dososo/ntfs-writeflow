@@ -20,41 +20,41 @@ final class PrivilegedMountEngine: @unchecked Sendable {
         }
         let namespace = try HelperNamespace(userID: userID)
         let usesBridge = FSKitMountBridge.isRequired()
-        let usesBoundedCommand = DiskArbitrationReadOnlyMount.requiresBoundedCommand(readOnly: request.readOnly)
-        try namespace.requireNoPendingBridgeMount(for: request)
+        let usesBoundedCommand = NativeReadOnlyMount.requiresBoundedCommand(readOnly: request.readOnly)
+        if StorageBackend.requiresManagedMount { try namespace.requireNoPendingBridgeMount(for: request) }
         var ticket = try namespace.create(request)
         let path = try namespace.mountPoint(ticket.token)
         let needsWriteProof = FSKitWriteReadiness.requires(backend: ticket.backend ?? .fsKit, readOnly: request.readOnly)
-        var boundedCommandSucceeded = false
+        var bridgeCommandSucceeded = false
         do {
             try media.validate(request)
-            if needsWriteProof || (usesBridge && !request.readOnly) {
+            if needsWriteProof || (usesBridge && ticket.backend != .nativeReadOnly) {
                 let runtime = try namespace.runtimeDirectory(for: ticket)
                 defer { close(runtime) }
                 _ = try LegacyRuntime.prepareMountHelper(in: runtime, userID: userID, token: ticket.token)
                 try media.validate(request)
             }
-            if request.readOnly {
-                let invocation = try DiskArbitrationReadOnlyMount.invocation(request, userID: userID, token: ticket.token)
+            if ticket.backend == .nativeReadOnly {
+                let invocation = try NativeReadOnlyMount.invocation(request, userID: userID, token: ticket.token)
                 _ = try HelperCommand.runBridge(invocation.0, invocation.1)
-                boundedCommandSucceeded = true
+                bridgeCommandSucceeded = true
             } else if usesBridge {
                 let invocation = try FSKitMountBridge.invocation(for: ticket)
                 _ = try HelperCommand.runBridge(invocation.0, invocation.1)
-                boundedCommandSucceeded = true
+                bridgeCommandSucceeded = true
             } else {
                 // 26及以上由系统mount处理SUDO_UID；不改变多线程助手的凭据。
                 let invocation = try HelperCommand.mountInvocation(request, userID: userID, token: ticket.token)
                 _ = try HelperCommand.run(invocation.0, invocation.1, mountUserID: userID)
             }
             let mounted = try verifiedMount(ticket, namespace: namespace)
+            if ticket.backend == .nativeReadOnly {
+                try verifyNativeReadOnly(ticket, namespace: namespace, mounted: mounted)
+            }
             ticket.fileSystemIdentity = mounted.identity
             try namespace.save(ticket)
             guard mounted.isReadOnly == request.readOnly else {
                 throw HelperFailure(message: "实际访问模式与请求不符，未报告挂载成功；可刷新后正常卸载此卷。")
-            }
-            if request.readOnly {
-                try verifyDiskArbitrationReadOnly(ticket, namespace: namespace, mounted: mounted)
             }
             var writeReady: Bool?
             if needsWriteProof {
@@ -64,7 +64,7 @@ final class PrivilegedMountEngine: @unchecked Sendable {
             return try JSONEncoder().encode(result(ticket, path: path, mounted: mounted, writeReady: writeReady))
         } catch {
             // 系统命令失败也可能已产生挂载；此时保留凭据供同一用户查询和正常卸载。
-            let preserve = usesBoundedCommand && FSKitMountBridge.mustPreserveTicket(commandSucceeded: boundedCommandSucceeded, error: error)
+            let preserve = usesBoundedCommand && FSKitMountBridge.mustPreserveTicket(commandSucceeded: bridgeCommandSucceeded, error: error)
             if !preserve, MountedFileSystemReader.read(path: path) == nil {
                 try? namespace.discardUnmounted(ticket.token)
             }
@@ -166,8 +166,8 @@ final class PrivilegedMountEngine: @unchecked Sendable {
             let mounted = try verifiedMount(ticket, namespace: namespace)
             if ticket.fileSystemIdentity == nil {
                 // 恢复命令已成功但凭据更新前进程退出的窗口；先完成全部介质与挂载核验。
-                if ticket.request.readOnly && (ticket.backend == .nativeReadOnly || mounted.isReadOnly) {
-                    try verifyDiskArbitrationReadOnly(ticket, namespace: namespace, mounted: mounted)
+                if ticket.backend == .nativeReadOnly {
+                    try verifyNativeReadOnly(ticket, namespace: namespace, mounted: mounted)
                 }
                 ticket.fileSystemIdentity = mounted.identity
                 try namespace.save(ticket)
@@ -281,15 +281,15 @@ final class PrivilegedMountEngine: @unchecked Sendable {
             && (ticket.fileSystemIdentity == nil || ticket.fileSystemIdentity == mounted.identity)
     }
 
-    private func verifyDiskArbitrationReadOnly(_ ticket: HelperTicket, namespace: HelperNamespace, mounted: MountedFileSystem) throws {
+    private func verifyNativeReadOnly(_ ticket: HelperTicket, namespace: HelperNamespace, mounted: MountedFileSystem) throws {
         let lease = try namespace.unmountLease(for: ticket)
         let descriptor = open(mounted.mountPoint, O_EVTONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard descriptor >= 0 else { throw HelperFailure(message: "无法持有只读挂载根目录句柄。") }
+        guard descriptor >= 0 else { throw HelperFailure(message: "无法持有原生只读挂载根目录句柄。") }
         defer { close(descriptor) }
         try withExtendedLifetime(lease) {
             try lease.validate()
             try HelperMedia(ticket.request).validate(ticket.request)
-            try DiskArbitrationReadOnlyMount.verifyDescriptor(descriptor, ticket: ticket, expected: mounted)
+            try NativeReadOnlyMount.verifyDescriptor(descriptor, ticket: ticket, expected: mounted)
             try lease.validate()
         }
     }

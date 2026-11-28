@@ -189,7 +189,7 @@ actor DiskService {
         try binding.validateMediaIdentity(expected)
         let backend = PrivilegedMountBackend.select(readOnly: readOnly)
         let needsWriteProof = FSKitWriteReadiness.requires(backend: backend, readOnly: readOnly)
-        if StorageBackend.requiresManagedMount || needsWriteProof || access("/dev/r\(expected.id)", R_OK) != 0 {
+        if StorageBackend.requiresManagedMount || needsWriteProof {
             let request = PrivilegedMountRequest(deviceID: expected.id, mediaRegistryID: mediaID,
                 wholeMediaRegistryID: wholeMediaID, mediaByteCount: expected.mediaByteCount, readOnly: readOnly)
             let result: PrivilegedMountResult
@@ -215,10 +215,10 @@ actor DiskService {
         }
         let path = try makeMountPoint()
         do {
-            // 在有些 FSKit 系统上，mount -F 接受 ro，却未给内核实例设置只读标志。
+            // 现代只读由前台交给磁盘仲裁。块设备权限和驱动选择由系统裁决。
             _ = try run(PrivilegedMountConfiguration.readOnlyDiskArbitrationArguments(
                 deviceID: expected.id, mountPoint: path, mediaID: mediaID))
-            let mountError = DiskOperationError(message: "系统返回后未确认预期挂载者、介质或读写状态。请刷新检查，不会自动改动其他卷。",
+            let mountError = DiskOperationError(message: "只读挂载结果未确认。请刷新检查。若已由其他驱动挂载，请用磁盘工具或原驱动正常卸载。",
                 diagnostic: .mountVerification)
             guard let mounted = try rawRecord(expected.id), expected.matchesMediaIdentity(of: mounted),
                   mounted.mountPoint == path, mounted.isMountedByWriteFlow,

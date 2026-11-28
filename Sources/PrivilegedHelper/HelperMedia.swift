@@ -172,44 +172,49 @@ enum FSKitMountBridge {
     }
 }
 
-enum DiskArbitrationReadOnlyMount {
-    // 系统只读挂载及旧身份桥均需保留结果未决的凭据。
+enum NativeReadOnlyMount {
+    // 原生只读和26前身份桥采用有界执行；建票据前扫描另按统一受管策略覆盖所有访问模式。
     static func requiresBoundedCommand(readOnly: Bool, on version: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) -> Bool {
-        FSKitMountBridge.isRequired(on: version) || (readOnly && PrivilegedMountBackend.select(readOnly: true, on: version) != .macFUSE)
+        FSKitMountBridge.isRequired(on: version) || PrivilegedMountBackend.select(readOnly: readOnly, on: version) == .nativeReadOnly
     }
 
     static func invocation(_ request: PrivilegedMountRequest, userID: UInt32, token: String,
                            on version: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) throws -> (String, [String]) {
-        let backend = PrivilegedMountBackend.select(readOnly: request.readOnly, on: version)
-        guard request.readOnly, backend != .macFUSE, request.wholeMediaRegistryID > 0, request.mediaByteCount > 0 else {
-            throw HelperFailure(message: "当前系统或访问模式不适用磁盘仲裁只读挂载。")
+        guard PrivilegedMountBackend.select(readOnly: request.readOnly, on: version) == .nativeReadOnly,
+              request.wholeMediaRegistryID > 0, request.mediaByteCount > 0 else {
+            throw HelperFailure(message: "当前系统或访问模式不适用原生只读挂载。")
         }
         _ = try HelperCommand.systemMountArguments(request, userID: userID, token: token)
         let path = PrivilegedMountConfiguration.namespace + "/\(userID)/\(token)/volume"
-        let mediaID = backend == .fsKit ? request.mediaRegistryID : nil
         return ("/usr/sbin/diskutil", PrivilegedMountConfiguration.readOnlyDiskArbitrationArguments(
-            deviceID: request.deviceID, mountPoint: path, mediaID: mediaID))
+            deviceID: request.deviceID, mountPoint: path, mediaID: nil))
     }
 
     static func verifyExpected(ticket: HelperTicket, mounted: MountedFileSystem) throws {
         guard ticket.userID >= 501, ticket.userID != UInt32.max, VolumeRecord.validDeviceID(ticket.request.deviceID),
               ticket.request.mediaRegistryID > 0, ticket.request.wholeMediaRegistryID > 0, ticket.request.mediaByteCount > 0,
-              let backend = ticket.backend, backend != .macFUSE, ticket.request.readOnly,
-              mounted.type == backend.fileSystemType, mounted.isReadOnly,
+              ticket.backend == .nativeReadOnly, ticket.request.readOnly, mounted.type == "ntfs", mounted.isReadOnly,
               mounted.ownerID == 0, mounted.source == "/dev/\(ticket.request.deviceID)",
               PrivilegedMountConfiguration.token(mountPoint: mounted.mountPoint, userID: ticket.userID) == ticket.token,
               !mounted.identity.isEmpty, ticket.fileSystemIdentity == nil || ticket.fileSystemIdentity == mounted.identity else {
-            throw HelperFailure(message: "未确认原票据对应的管理员专用只读挂载。")
+            throw HelperFailure(message: "未确认原票据对应的root专用原生只读挂载。")
         }
+    }
+
+    static func verifyFlags(_ flags: UInt32) throws {
+        guard MountedFileSystemReader.hasReadOnlyMountFlags(flags) else { throw HelperFailure(message: "原生只读挂载的内核只读或安全标志不完整，未报告成功；请刷新后正常卸载。") }
     }
 
     static func verifyDescriptor(_ descriptor: Int32, ticket: HelperTicket, expected: MountedFileSystem) throws {
         try verifyExpected(ticket: ticket, mounted: expected)
         do { try ManagedUnmount.verifyDescriptor(descriptor, path: expected.mountPoint) }
-        catch { throw HelperFailure(message: "只读挂载根目录句柄与原路径不符。") }
-        guard MountedFileSystemReader.matchesReadOnlyMount(descriptor: descriptor, expected: expected),
+        catch { throw HelperFailure(message: "原生只读挂载根目录句柄与原路径不符。") }
+        var status = statfs()
+        guard fstatfs(descriptor, &status) == 0 else { throw HelperFailure(message: "无法回读原生只读挂载的内核标志。") }
+        try verifyFlags(status.f_flags)
+        guard MountedFileSystemReader.read(descriptor: descriptor) == expected,
               MountedFileSystemReader.read(path: expected.mountPoint) == expected else {
-            throw HelperFailure(message: "只读挂载的根句柄、内核安全标志或挂载实例不符，未报告成功。")
+            throw HelperFailure(message: "原生只读挂载的原句柄、路径或实例已变化。")
         }
     }
 }
