@@ -81,7 +81,9 @@ struct WriteReadyChecks {
         try receipt(try await modern.xattr(named: FSFileName(string: prepare + token), of: modernRoot))
         try receipt(try await modern.xattr(named: FSFileName(string: ready + token), of: modernRoot))
         precondition(modernTrace.factory == 1 && modernTrace.checks == 1 && koio_trace_writable_mounts() == 1)
-        let modernFile = try await create(modern, modernRoot, "现代无挂载回调写入.txt")
+        let (modernDirectory, _) = try await modern.createItem(named: FSFileName(string: "现代无挂载回调"),
+            type: .directory, inDirectory: modernRoot, attributes: FSItem.SetAttributesRequest())
+        let modernFile = try await create(modern, modernDirectory, "中文内容.txt")
         let modernContent = Data("现代块资源准备后写入".utf8)
         let modernCount = try await modern.write(contents: modernContent, to: modernFile, at: 0)
         precondition(modernCount == modernContent.count)
