@@ -164,6 +164,10 @@ actor DiskService {
     }
 
     func mount(_ expected: VolumeRecord, readOnly: Bool) async throws {
+        _ = try await mountAndVerify(expected, readOnly: readOnly)
+    }
+
+    private func mountAndVerify(_ expected: VolumeRecord, readOnly: Bool) async throws -> MountedFileSystem {
         guard AppCapabilities.directMountEnabled else {
             throw DiskOperationError(message: "挂载入口正在完成介质身份验证，尚未开放。")
         }
@@ -195,19 +199,13 @@ actor DiskService {
             guard !FSKitWriteReadiness.requires(backend: backend, readOnly: readOnly) || result.writeReady == true else {
                 throw DiskOperationError(message: "系统已挂载，但扩展内部写入未就绪；请刷新核验或正常卸载。", diagnostic: .writeNotReady)
             }
-            guard let mounted = try rawRecord(expected.id).map({ Self.applyingWriteReadiness([result], to: $0, userID: geteuid()) }), expected.matchesMediaIdentity(of: mounted),
-                  mounted.mountPoint == result.mountPoint, mounted.isMountedByWriteFlow,
-                  mounted.mountedFileSystem?.type == backend.fileSystemType,
-                  result.backend == backend || (result.backend == nil && backend != .nativeReadOnly),
-                  mounted.mountedFileSystem?.ownerID == 0,
-                  mounted.mountedFileSystem?.identity == result.fileSystemIdentity,
-                  PrivilegedMountConfiguration.token(mountPoint: result.mountPoint, userID: geteuid()) == result.token,
-                  result.mediaRegistryID == mediaID, result.wholeMediaRegistryID == expected.wholeMediaRegistryID,
-                  result.deviceID == expected.id, result.readOnly == readOnly,
-                  mounted.access == (readOnly ? .readOnly : .readWrite) else {
+            guard let mounted = try rawRecord(expected.id).map({
+                Self.applyingWriteReadiness([result], to: $0, userID: geteuid())
+            }), let instance = mounted.verifiedMount,
+                Self.confirmsManagedMount(expected, observed: mounted, receipt: result, readOnly: readOnly, userID: geteuid()) else {
                 throw DiskOperationError(message: "管理员服务返回后未确认目标介质与挂载实例，请刷新检查。", diagnostic: .mountVerification)
             }
-            return
+            return instance
         }
         let path = try makeMountPoint()
         do {
@@ -215,16 +213,94 @@ actor DiskService {
             _ = try run(["-F", "-t", "blntfs", "-o", options, "/dev/\(expected.id)", path], executable: "/sbin/mount")
             guard let mounted = try await record(expected.id), expected.matchesMediaIdentity(of: mounted),
                   mounted.mountPoint == path, mounted.isMountedByWriteFlow,
-                  mounted.mountedFileSystem?.ownerID == geteuid(),
+                  let instance = mounted.verifiedMount, instance.ownerID == geteuid(),
                   mounted.access == (readOnly ? .readOnly : .readWrite) else {
                 throw DiskOperationError(message: "系统返回后未确认预期挂载者、介质或读写状态。请刷新检查，不会自动改动其他卷。",
                     diagnostic: .mountVerification)
             }
+            return instance
         } catch {
             // 只删除本次创建且未成为挂载点的空目录；不递归清理。
             if MountedFileSystemReader.read(path: path) == nil { _ = rmdir(path) }
             throw error
         }
+    }
+
+    func switchToReadWrite(_ expected: VolumeRecord) async throws -> MountedFileSystem {
+        try await Self.completeReadWriteSwitch(expected,
+            unmount: { try await self.unmountSystemReadOnly(expected) },
+            reload: { try await self.unmountedVolumeForSwitch(expected.id) },
+            mount: { try await self.mountAndVerify($0, readOnly: false) })
+    }
+
+    nonisolated static func completeReadWriteSwitch(_ expected: VolumeRecord,
+        unmount: @Sendable () async throws -> Void,
+        reload: @Sendable () async throws -> VolumeRecord?,
+        mount: @Sendable (VolumeRecord) async throws -> MountedFileSystem) async throws -> MountedFileSystem {
+        // 只有收到卸载完成回执，前台才会提交现有读写挂载操作。
+        try Task.checkCancellation()
+        try await unmount()
+        do {
+            try Task.checkCancellation()
+            guard let current = try await reload(), expected.matchesMediaIdentity(of: current),
+                  current.canOfferMount, current.writableMedia == true else {
+                throw DiskOperationError(message: "介质已变化、已有新挂载，或当前可写状态待核实。", diagnostic: .mountConditions)
+            }
+            try Task.checkCancellation()
+            return try await mount(current)
+        } catch {
+            throw DiskOperationError(message: "已确认原挂载卸载，后续读写挂载未确认。\n\(error.localizedDescription)",
+                diagnostic: (error as? DiskOperationError)?.diagnostic)
+        }
+    }
+
+    private func unmountedVolumeForSwitch(_ deviceID: String) throws -> VolumeRecord? {
+        guard try MountedFileSystemReader.deviceMounts(deviceID).isEmpty else { return nil }
+        return try rawRecord(deviceID)
+    }
+
+    private func unmountSystemReadOnly(_ expected: VolumeRecord) async throws {
+        guard #available(macOS 26.0, *), AppCapabilities.directMountEnabled,
+              expected.canSwitchSystemReadOnlyToReadWrite(userID: geteuid()),
+              let before = expected.verifiedMount,
+              let mediaID = expected.mediaRegistryID, let wholeMediaID = expected.wholeMediaRegistryID,
+              let binding = bindings[mediaID],
+              let current = try rawRecord(expected.id),
+              expected.matchesMediaIdentity(of: current), current.volumeUUID == expected.volumeUUID,
+              current.canSwitchSystemReadOnlyToReadWrite(userID: geteuid()), current.verifiedMount == before else {
+            throw DiskOperationError(message: "未确认当前卷仍是同一外置系统只读挂载。请刷新状态后检查。")
+        }
+        try PrivilegedMountClient.requireEnabled()
+        try binding.validateMediaIdentity(expected)
+        let descriptor = open(before.mountPoint, O_EVTONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            throw DiskOperationError(message: "无法打开当前挂载的根目录，已停止切换。")
+        }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        defer { try? handle.close() }
+        guard MountedFileSystemReader.read(descriptor: descriptor) == before else {
+            throw DiskOperationError(message: "原挂载已变化，已停止切换。")
+        }
+        let request = PrivilegedMountRequest(deviceID: expected.id, mediaRegistryID: mediaID,
+            wholeMediaRegistryID: wholeMediaID, mediaByteCount: expected.mediaByteCount, readOnly: false)
+        let unmountRequest = PrivilegedSystemReadOnlyUnmountRequest(mount: request, fileSystemIdentity: before.identity)
+        try await PrivilegedMountClient.unmountSystemReadOnly(unmountRequest, handle: handle)
+    }
+
+    nonisolated static func confirmsManagedMount(_ expected: VolumeRecord, observed: VolumeRecord,
+        receipt: PrivilegedMountResult, readOnly: Bool, userID: UInt32) -> Bool {
+        let backend = PrivilegedMountBackend.select(readOnly: readOnly)
+        return expected.matchesMediaIdentity(of: observed)
+            && observed.isMountedByWriteFlow && observed.mountPoint == receipt.mountPoint
+            && observed.mountedFileSystem?.type == backend.fileSystemType
+            && (receipt.backend == backend || (receipt.backend == nil && backend != .nativeReadOnly))
+            && observed.mountedFileSystem?.ownerID == 0
+            && observed.mountedFileSystem?.identity == receipt.fileSystemIdentity
+            && PrivilegedMountConfiguration.token(mountPoint: receipt.mountPoint, userID: userID) == receipt.token
+            && receipt.mediaRegistryID == expected.mediaRegistryID
+            && receipt.wholeMediaRegistryID == expected.wholeMediaRegistryID
+            && receipt.deviceID == expected.id && receipt.readOnly == readOnly
+            && observed.access == (readOnly ? .readOnly : .readWrite)
     }
 
     func unmount(_ expected: VolumeRecord) async throws {

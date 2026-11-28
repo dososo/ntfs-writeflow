@@ -190,6 +190,15 @@ struct VolumeRecord: Identifiable, Equatable, Sendable {
             && wholeMediaRegistryID != nil
     }
 
+    func canSwitchSystemReadOnlyToReadWrite(userID: UInt32) -> Bool {
+        guard userID >= 501, userID != UInt32.max, mountOrigin == .systemReadOnly, writableMedia == true, mediaByteCount > 0,
+              (mediaRegistryID ?? 0) > 0, (wholeMediaRegistryID ?? 0) > 0,
+              let mount = verifiedMount, mount.type == "ntfs", mount.ownerID == 0 || mount.ownerID == userID,
+              !mount.identity.isEmpty else { return false }
+        let name = mount.mountPoint.dropFirst("/Volumes/".count)
+        return !name.isEmpty && !name.contains("/") && name != "." && name != ".."
+    }
+
     func matchesMediaIdentity(of other: VolumeRecord) -> Bool {
         guard mediaRegistryID != nil, wholeMediaRegistryID != nil else { return false }
         return id == other.id && wholeDiskID == other.wholeDiskID && mediaByteCount == other.mediaByteCount

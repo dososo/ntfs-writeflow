@@ -27,6 +27,11 @@ struct PrivilegedMountRequest: Codable, Sendable {
     let readOnly: Bool
 }
 
+struct PrivilegedSystemReadOnlyUnmountRequest: Codable, Sendable {
+    let mount: PrivilegedMountRequest
+    let fileSystemIdentity: String
+}
+
 // 后端仅由可信服务按系统版本和访问模式选择，XPC请求不能指定。
 enum PrivilegedMountBackend: String, Codable, Sendable {
     case fsKit, macFUSE, nativeReadOnly
@@ -66,6 +71,7 @@ struct PrivilegedEjectRequest: Codable, Sendable {
 @objc protocol PrivilegedMountProtocol {
     func mountLegacy(_ request: Data, handle: FileHandle, withReply reply: @escaping @Sendable (Data?, String?) -> Void)
     func mount(_ request: Data, withReply reply: @escaping @Sendable (Data?, String?) -> Void)
+    func unmountSystemReadOnly(_ request: Data, handle: FileHandle, withReply reply: @escaping @Sendable (String?) -> Void)
     func unmount(_ token: String, handle: FileHandle, withReply reply: @escaping @Sendable (String?) -> Void)
     func prepareEject(_ request: Data, handles: [FileHandle], withReply reply: @escaping @Sendable (String?) -> Void)
     func mountedVolumes(withReply reply: @escaping @Sendable (Data?, String?) -> Void)

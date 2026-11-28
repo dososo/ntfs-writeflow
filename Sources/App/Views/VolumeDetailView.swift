@@ -10,6 +10,7 @@ struct VolumeDetailView: View {
     let unmount: () -> Void
     let refresh: () -> Void
     let openDiskUtility: () -> Void
+    let switchToReadWrite: (() -> Void)?
     let autoMode: AutoMountMode
     let canRememberAutoWrite: Bool
     let autoStatus: String
@@ -174,6 +175,9 @@ struct VolumeDetailView: View {
             }
             HStack(spacing: 10) {
                 if current && volume.mountOrigin == .systemReadOnly {
+                    if let switchToReadWrite {
+                        Button("切换为畅写读写", action: switchToReadWrite)
+                    }
                     Button("打开磁盘工具", action: openDiskUtility)
                 }
                 Button("刷新状态", action: refresh)

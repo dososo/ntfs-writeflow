@@ -6,6 +6,7 @@ import ServiceManagement
     enum ManualDiskAction: String {
         case mountReadOnly = "只读挂载"
         case mountReadWrite = "读写挂载"
+        case switchToReadWrite = "切换为畅写读写"
         case unmount = "卸载此卷"
         case eject = "安全弹出整盘"
     }

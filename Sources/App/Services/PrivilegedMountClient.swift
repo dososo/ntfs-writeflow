@@ -22,6 +22,13 @@ enum PrivilegedMountClient {
         return try decode(PrivilegedMountResult.self, from: reply)
     }
 
+    static func unmountSystemReadOnly(_ request: PrivilegedSystemReadOnlyUnmountRequest, handle: FileHandle) async throws {
+        let data = try JSONEncoder().encode(request)
+        _ = try await call { service, finish in
+            service.unmountSystemReadOnly(data, handle: handle) { error in finish(Data(), error) }
+        }
+    }
+
     static func mountLegacy(_ request: PrivilegedMountRequest, handle: FileHandle) async throws -> PrivilegedMountResult {
         let data = try JSONEncoder().encode(request)
         let reply = try await call { service, finish in service.mountLegacy(data, handle: handle, withReply: finish) }
