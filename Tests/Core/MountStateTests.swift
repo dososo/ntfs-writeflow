@@ -64,7 +64,8 @@ import Foundation
         check(record(state: nil).mountOrigin == .unknown, "缺少内核证据时来源待核实")
         check(externalMount(source: "/dev/disk8s1").mountOrigin == .unknown, "来源设备不一致")
         check(externalMount(path: "/").mountOrigin == .unknown, "实际根目录不一致")
-        check(externalMount(owner: 501).mountOrigin == .unknown, "普通用户拥有的 ntfs 不归为系统挂载")
+        check(externalMount(owner: 501).mountOrigin == .systemReadOnly,
+              "系统原生 NTFS 只读挂载可以由当前会话用户拥有")
         check(externalMount(readOnly: false).mountOrigin == .unknown, "ntfs 可写时不归为系统只读")
         check(record(["MountPoint": ordinaryPath, "Internal": true], state: native.verifiedMount).mountOrigin == .unknown,
               "内部卷不归入外置系统只读路径")

@@ -174,7 +174,7 @@ struct VolumeRecord: Identifiable, Equatable, Sendable {
         guard isNTFS, let mount = verifiedMount else { return .unknown }
         if mount.isWriteFlow { return .writeFlow }
         switch mount.type.lowercased() {
-        case "ntfs" where mount.ownerID == 0 && mount.isReadOnly && !isProtected:
+        case "ntfs" where mount.isReadOnly && !isProtected:
             return .systemReadOnly
         case "ufsd_ntfs", "tuxera_ntfs":
             return .thirdParty
