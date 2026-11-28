@@ -41,8 +41,10 @@ enum PrivilegedMountClient {
         }
     }
 
-    static func mountedVolumes() async throws -> [PrivilegedMountResult] {
-        let data = try await call(timeout: 2) { service, finish in service.mountedVolumes(withReply: finish) }
+    static func mountedVolumes(expectedCount: Int) async throws -> [PrivilegedMountResult] {
+        // 助手串行核验各卷。每卷的有界属性查询之外还需要签名和介质复核。
+        let timeout = min(90, 2 + 2 * TimeInterval(max(expectedCount, 1)))
+        let data = try await call(timeout: timeout) { service, finish in service.mountedVolumes(withReply: finish) }
         return try decode([PrivilegedMountResult].self, from: data)
     }
 

@@ -75,8 +75,10 @@ actor DiskService {
                 else { unreadable += 1 }
             } catch { unreadable += 1 }
         }
+        let writeMountCount = records.filter(\.needsWriteReadiness).count
         let refreshed = await Self.recheckingWriteReadiness(records, userID: geteuid(),
-            query: PrivilegedMountClient.mountedVolumes, reload: { try await self.rawRecord($0) })
+            query: { try await PrivilegedMountClient.mountedVolumes(expectedCount: writeMountCount) },
+            reload: { try await self.rawRecord($0) })
         records = refreshed.records
         unreadable += refreshed.unreadableCount
         let currentIDs = Set(records.compactMap(\.mediaRegistryID))
@@ -88,7 +90,8 @@ actor DiskService {
         guard let volume = try rawRecord(identifier) else { return nil }
         guard volume.needsWriteReadiness else { return volume }
         let refreshed = await Self.recheckingWriteReadiness([volume], userID: geteuid(),
-            query: PrivilegedMountClient.mountedVolumes, reload: { try await self.rawRecord($0) })
+            query: { try await PrivilegedMountClient.mountedVolumes(expectedCount: 1) },
+            reload: { try await self.rawRecord($0) })
         if let previous = volume.mediaRegistryID, previous != refreshed.records.first?.mediaRegistryID {
             bindings.removeValue(forKey: previous)
         }
@@ -309,7 +312,7 @@ actor DiskService {
     func unmount(_ expected: VolumeRecord) async throws {
         guard expected.canOfferUnmount, let before = expected.mountedFileSystem,
               let path = expected.mountPoint,
-              let current = try await record(expected.id), expected.matchesMediaIdentity(of: current),
+              let current = try rawRecord(expected.id), expected.matchesMediaIdentity(of: current),
               current.mountedFileSystem == before else {
             throw DiskOperationError(message: "只允许卸载当前用户以 NTFS 畅写挂载且身份未变化的卷。")
         }
