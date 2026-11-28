@@ -29,7 +29,7 @@ def command(*args):
 
 def collect():
     files = {}
-    exact = ["LICENSE", "project.yml", ".gitmodules", ".gitignore", "README.md", "README.en.md", "第三方组件说明.md",
+    exact = ["LICENSE", "project.yml", ".gitmodules", ".gitignore", "README.md", "README.en.md", "CHANGELOG.md", "第三方组件说明.md",
              "Configuration/App-Info.plist", "Configuration/App-Bridging-Header.h", "Configuration/FileSystem-Info.plist",
              "Configuration/FileSystem.entitlements", "Configuration/Legacy.entitlements", "Configuration/FileSystem-Bridging-Header.h",
              "Configuration/com.blteam.ntfsworkbench.mount-helper.plist",
