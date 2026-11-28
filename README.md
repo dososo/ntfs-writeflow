@@ -7,18 +7,18 @@
 在 Mac 上查看 NTFS 磁盘、选择读写方式，用完后正常卸载。
 
 [![许可](https://img.shields.io/badge/许可-GPL--2.0-168B86.svg)](LICENSE)
-[![版本](https://img.shields.io/badge/版本-0.3.2兼容预览-23334B.svg)](https://github.com/dososo/ntfs-writeflow/releases/tag/v0.3.2)
+[![版本](https://img.shields.io/badge/版本-0.3.3兼容预览-23334B.svg)](https://github.com/dososo/ntfs-writeflow/releases/tag/v0.3.3)
 [![架构](https://img.shields.io/badge/通用包-Intel%20%2B%20Apple%20Silicon-168B86.svg)](#我的mac能用吗)
 
-**[下载 DMG 安装包](https://github.com/dososo/ntfs-writeflow/releases/download/v0.3.2/NTFS-WriteFlow-0.3.2-universal.dmg)** · [下载 ZIP](https://github.com/dososo/ntfs-writeflow/releases/download/v0.3.2/NTFS-WriteFlow-0.3.2-universal.zip) · [全部附件与校验记录](https://github.com/dososo/ntfs-writeflow/releases/tag/v0.3.2)
+**[下载 DMG 安装包](https://github.com/dososo/ntfs-writeflow/releases/download/v0.3.3/NTFS-WriteFlow-0.3.3-universal.dmg)** · [下载 ZIP](https://github.com/dososo/ntfs-writeflow/releases/download/v0.3.3/NTFS-WriteFlow-0.3.3-universal.zip) · [全部附件与校验记录](https://github.com/dososo/ntfs-writeflow/releases/tag/v0.3.3)
 
-**[全部版本下载（6 个预览版本，32 个附件）](发布/全部版本下载.md)** · [全部发行说明](https://github.com/dososo/ntfs-writeflow/releases)
+**[全部版本下载（7 个预览版本，37 个附件）](发布/全部版本下载.md)** · [全部发行说明](https://github.com/dososo/ntfs-writeflow/releases)
 
 [简要介绍](README.en.md) · [版本变化](CHANGELOG.md) · [用户反馈与改进对照](发布/用户反馈与版本迭代对照.md)
 
 </div>
 
-**0.3.2（构建 12）是兼容预览。** 应用最低支持 macOS 13，提供苹果芯片和 Intel 通用包。Intel 实体机、反馈者原硬盘和本版完整读写流程仍待验证。重要数据请先备份，具体范围见[已验证与未完成](#已验证与未完成)。
+**0.3.3（构建 15）是兼容预览。** 应用最低支持 macOS 13，提供苹果芯片和 Intel 通用包。同一签名包已在 macOS 26.4 苹果芯片虚拟机上用测试镜像完成读写切换与只读重挂。Intel 实体机和反馈者原硬盘仍待验证。重要数据请先备份。
 
 ## 它能帮你做什么
 
@@ -43,10 +43,19 @@ macOS自带的NTFS访问通常只能读取。NTFS畅写把查看状态、选择�
 | Intel Mac和旧系统能不能用 | **0.3.0**：Intel／Apple Silicon通用包，主程序及兼容前端最低macOS13，接入旧系统运行后端 | 运行路径已实现，Intel实体机与旧系统实体兼容链仍未验 |
 | 状态不准、旧系统挂载和卸载卡住 | **0.3.1**：修正发现与写入准备、失败时的只读保留、正常卸载收尾，完善窗口和诊断 | 构建 11 在本机 macOS 26.6.2 的实盘测试仍遇到系统发现阻断 |
 | 已挂载的卷怎么交给畅写 | **0.3.2**：说明挂载来源，为已确认的系统只读外置卷提供磁盘工具入口，并补充脱敏诊断 | 由用户正常卸载该卷，刷新后尝试读写 |
+| 能否在应用内从系统只读切到读写 | **0.3.3**：符合条件的外置卷可从详情执行「切换为畅写读写」 | macOS 26 及以上，须启用文件系统扩展并授权管理员服务 |
 
 每项反馈对应的用法和限制，见[用户反馈与版本迭代对照](发布/用户反馈与版本迭代对照.md)。Intel、旧系统、自动挂载等是反馈主题归纳，不是假造的评论逐字引述。
 
-## 0.3.2 有什么变化
+## 0.3.3 有什么变化
+
+- **从 macOS 原生只读切换。** 在 macOS 26 及以上，启用文件系统扩展并授权管理员服务后，符合条件的外置 NTFS 卷会显示「切换为畅写读写」。请保存文件、关闭占用该卷的应用，保持硬盘连接，再核对目标卷并确认切换。
+- **确认写入就绪。** 完成正常卸载并复核介质后，畅写请求读写挂载。应用收到本次挂载的写入就绪确认后才显示「可读写」。遇到「写入未就绪」可刷新或正常卸载。
+- **核对只读重挂。** macOS 26.4 起经系统磁盘仲裁请求只读，并检查内核只读状态。第三方驱动挂载的卷请通过原工具卸载。较早系统可按卷详情打开磁盘工具。
+
+[0.3.3 发行说明与核验附件](https://github.com/dososo/ntfs-writeflow/releases/tag/v0.3.3) · [全部版本下载](发布/全部版本下载.md)
+
+## 0.3.2 的历史更新
 
 - **看清挂载来源。** 磁盘详情区分 macOS 原生只读、已识别的第三方驱动、畅写挂载和来源待核实。清单过期或来源待核实时，先刷新。
 - **按来源正常卸载。** 已确认是 macOS 原生只读的外置卷时，先保存文件并关闭正在使用该卷的程序，再点「打开磁盘工具」。选中该卷并点「卸载」，保持硬盘连接。回到畅写刷新，看到「未挂载」后可尝试「读写挂载」。第三方驱动挂载的卷先用原工具正常卸载。
@@ -72,7 +81,7 @@ macOS自带的NTFS访问通常只能读取。NTFS畅写把查看状态、选择�
 | --- | --- | --- |
 | 13～15.3 | 通过macFUSE兼容后端读写 | 自行安装并批准[官方macFUSE](https://github.com/macfuse/macfuse/wiki/Getting-Started)，配置管理员服务；Apple虚拟机不支持这条内核路径 |
 | 15.4～26.3 | 只读用系统自带NTFS，读写用本应用的文件系统扩展 | 启用扩展并配置管理员服务；26.0～26.3实际系统仍未验 |
-| 26.4及以上 | 只读／读写均用本应用的文件系统扩展 | 启用扩展，并按磁盘权限使用管理员服务。0.3.1 的实盘测试结果见下文 |
+| 26.4及以上 | 只读／读写均用本应用的文件系统扩展 | 启用扩展，按用途配置管理员服务。0.3.3 已验证 macOS 26.4 虚拟机测试镜像 |
 
 通用包包含Intel和Apple Silicon两种架构，但Rosetta执行不能代替Intel硬件验收。13／14虚拟机只完成安装、界面和限制提示等分项，兼容读写未通过；旧系统Apple Silicon使用macFUSE时，可能需要本人按官方流程批准组件和调整启动安全，本应用不会自动修改系统保护。
 
@@ -115,6 +124,7 @@ macOS自带的NTFS访问通常只能读取。NTFS畅写把查看状态、选择�
 
 | 范围 | 可以确认什么 |
 | --- | --- |
+| 0.3.3（构建 15） | macOS 26.4 苹果芯片虚拟机的同一测试镜像通过应用内切换、写入和复读、正常卸载、只读重挂复读、拒绝写入和正常分离 |
 | 0.3.2（构建 12） | 已完成苹果芯片原生和 Rosetta 回归、样例界面检查，以及完整源码离线重建。本版完整读写流程、Intel 实体机及反馈者原硬盘仍待复测 |
 | 0.3.1构建11的分发 | App和DMG通过签名、公证与Gatekeeper；对应源码、校验清单与分发记录在同版本[Release附件](https://github.com/dososo/ntfs-writeflow/releases/tag/v0.3.1)中 |
 | 历史构建10／macOS15.4 ARM客体 | 受控镜像完成中文写读、同步、忙句柄拒绝、正常卸载、只读重挂复读及内部收尾；不移植为构建11同包实测 |
@@ -131,7 +141,7 @@ macOS 27.2 的原实体盘环境仍待复测。仅凭相同退出码无法判断
 
 应用不需要账户，当前没有遥测或自动上传；文件操作在本机完成。主动导出的诊断摘要会隐藏卷名、挂载路径和账户等信息；自行分享截图或日志前仍需检查内容。
 
-[完整对应源码](https://github.com/dososo/ntfs-writeflow/releases/download/v0.3.2/NTFS-WriteFlow-0.3.2-source.tar.gz) · [源码与签名说明](发布/开源说明.md) · [第三方组件](第三方组件说明.md) · [GPL-2.0许可](LICENSE)
+[完整对应源码](https://github.com/dososo/ntfs-writeflow/releases/download/v0.3.3/NTFS-WriteFlow-0.3.3-source.tar.gz) · [源码与签名说明](发布/开源说明.md) · [第三方组件](第三方组件说明.md) · [GPL-2.0许可](LICENSE)
 
 开发者构建需要Apple Silicon Mac、macOS／Xcode26与相应SDK，以及XcodeGen、Autoconf、Automake和GNU Libtool。下载源码附件后可用离线准备脚本恢复依赖元数据；这不是给普通安装用户增加的步骤。构建与组件细节见[源码说明](发布/开源说明.md)、[管理员服务](发布/管理员挂载服务.md)及[技术验收历史](发布/版本说明.md)。
 
