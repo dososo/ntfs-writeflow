@@ -12,7 +12,7 @@ import Foundation
         func record(_ changes: [String: Any] = [:], state: MountedFileSystem? = live,
                     mediaID: UInt64? = 101) -> VolumeRecord {
             VolumeRecord(info: base.merging(changes, uniquingKeysWith: { _, new in new }),
-                mediaRegistryID: mediaID, wholeMediaRegistryID: 100, mountedFileSystem: state)!
+                mediaRegistryID: mediaID, wholeMediaRegistryID: 100, mountedFileSystem: state, writeReadinessRequired: true)!
         }
         let own = record()
         check(own.isMountedByWriteFlow, "媒体类型报告为 Paragon 时仍从内核识别实际 blntfs")
@@ -20,6 +20,7 @@ import Foundation
         check(own.canOfferUnmount, "自有临时目录挂载可提供卸载")
         check(!own.canOfferMount, "已挂载卷禁止再次挂载")
         check(!record(state: nil).canOfferUnmount, "缺少内核挂载证据拒绝卸载")
+        check(record(state: nil).access == .unknown, "只有陈旧 NTFS 挂载 plist 时不显示可读写")
         check(!record(["Internal": true]).canOfferUnmount, "内部卷拒绝卸载")
         check(!record(mediaID: nil).canOfferUnmount, "缺少介质身份拒绝卸载")
         check(record(["VolumeUUID": ""]).canOfferUnmount, "无卷UUID时仍可由介质与真实挂载实例确认卸载目标")

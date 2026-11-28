@@ -215,15 +215,21 @@ actor DiskService {
         }
         let path = try makeMountPoint()
         do {
-            let options = "ro,nosuid,nodev,nobrowse,writeflow-media-id=\(mediaID)"
-            _ = try run(["-F", "-t", "blntfs", "-o", options, "/dev/\(expected.id)", path], executable: "/sbin/mount")
-            guard let mounted = try await record(expected.id), expected.matchesMediaIdentity(of: mounted),
+            // 在有些 FSKit 系统上，mount -F 接受 ro，却未给内核实例设置只读标志。
+            _ = try run(PrivilegedMountConfiguration.readOnlyDiskArbitrationArguments(
+                deviceID: expected.id, mountPoint: path, mediaID: mediaID))
+            let mountError = DiskOperationError(message: "系统返回后未确认预期挂载者、介质或读写状态。请刷新检查，不会自动改动其他卷。",
+                diagnostic: .mountVerification)
+            guard let mounted = try rawRecord(expected.id), expected.matchesMediaIdentity(of: mounted),
                   mounted.mountPoint == path, mounted.isMountedByWriteFlow,
                   let instance = mounted.verifiedMount, instance.ownerID == geteuid(),
-                  mounted.access == .readOnly else {
-                throw DiskOperationError(message: "系统返回后未确认预期挂载者、介质或读写状态。请刷新检查，不会自动改动其他卷。",
-                    diagnostic: .mountVerification)
-            }
+                  mounted.access == .readOnly else { throw mountError }
+            let descriptor = open(path, O_EVTONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard descriptor >= 0 else { throw mountError }
+            defer { close(descriptor) }
+            try binding.validateMediaIdentity(expected)
+            guard MountedFileSystemReader.matchesReadOnlyMount(descriptor: descriptor, expected: instance),
+                  try MountedFileSystemReader.deviceMounts(expected.id) == [instance] else { throw mountError }
             return instance
         } catch {
             // 只删除本次创建且未成为挂载点的空目录；不递归清理。
@@ -465,10 +471,10 @@ actor DiskService {
         return result
     }
 
-    private func run(_ arguments: [String], executable: String = "/usr/sbin/diskutil") throws -> Data {
+    private func run(_ arguments: [String]) throws -> Data {
         let process = Process()
         let pipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: executable)
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/diskutil")
         process.arguments = arguments
         process.standardOutput = pipe
         process.standardError = pipe

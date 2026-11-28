@@ -134,6 +134,7 @@ struct VolumeRecord: Identifiable, Equatable, Sendable {
 
     var access: VolumeAccess {
         guard mountPoint != nil else { return .unmounted }
+        if isNTFS && writeReadinessRequired && verifiedMount == nil { return .unknown }
         if let mountedFileSystem {
             if needsWriteReadiness && writeReady != true { return .writeNotReady }
             return mountedFileSystem.isReadOnly ? .readOnly : .readWrite

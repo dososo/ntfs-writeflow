@@ -8,6 +8,11 @@ enum PrivilegedMountConfiguration {
     static let clientRequirement = "anchor apple generic and identifier \"com.blteam.ntfsworkbench\" and certificate leaf[subject.OU] = \"ALV8Y54GCY\""
     static let helperRequirement = "anchor apple generic and identifier \"com.blteam.ntfsworkbench.mount-helper\" and certificate leaf[subject.OU] = \"ALV8Y54GCY\""
 
+    static func readOnlyDiskArbitrationArguments(deviceID: String, mountPoint: String, mediaID: UInt64?) -> [String] {
+        let options = "nosuid,nodev,noowners" + (mediaID.map { ",writeflow-media-id=\($0)" } ?? "")
+        return ["mount", "readOnly", "nobrowse", "-mountOptions", options, "-mountPoint", mountPoint, deviceID]
+    }
+
     // 仅供应用识别候选路径；助手仍独立核验目录、所有权、介质与挂载实例。
     static func token(mountPoint: String, userID: UInt32) -> String? {
         let prefix = namespace + "/\(userID)/"
