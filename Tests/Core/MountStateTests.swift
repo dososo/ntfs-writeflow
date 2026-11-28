@@ -47,7 +47,36 @@ import Foundation
         check(!beforeMount.matchesMediaIdentity(of: record(["IOKitSize": 2_000_000])), "实际介质容量变化仍拒绝")
         check(record(["MountPoint": "", "VolumeUUID": ""], state: nil).canOfferMount, "无卷UUID但有稳定介质对象可进入挂载前校验")
         check(!record(["MountPoint": "", "TotalSize": 0], state: nil).canOfferMount, "无法确认介质容量时不挂载")
-        print("通过：23 项实际挂载状态和操作保护；未执行挂载或卸载。")
+        let ordinaryPath = "/Volumes/测试卷"
+        func externalMount(_ type: String = "ntfs", source: String = live.source,
+                           path: String = ordinaryPath, owner: UInt32 = 0, readOnly: Bool = true) -> VolumeRecord {
+            let state = MountedFileSystem(type: type, source: source, mountPoint: path,
+                identity: live.identity, ownerID: owner, isReadOnly: readOnly)
+            return record(["MountPoint": ordinaryPath], state: state)
+        }
+        check(own.mountOrigin == .writeFlow, "畅写 FSKit 挂载正确归属")
+        check(unmounted.mountOrigin == .unmounted, "未挂载不推断为系统挂载")
+        let native = externalMount()
+        check(native.mountOrigin == .systemReadOnly && !native.canOfferUnmount, "原生只读只给引导，不能使用畅写卸载")
+        check(externalMount("ufsd_NTFS").mountOrigin == .thirdParty, "识别实际第三方 NTFS 类型")
+        check(externalMount("macfuse", owner: 501).mountOrigin == .thirdParty, "识别匹配设备的外部 macFUSE 挂载")
+        check(externalMount("apfs").mountOrigin == .unknown, "类型不支持时不推断第三方")
+        check(record(state: nil).mountOrigin == .unknown, "缺少内核证据时来源待核实")
+        check(externalMount(source: "/dev/disk8s1").mountOrigin == .unknown, "来源设备不一致")
+        check(externalMount(path: "/").mountOrigin == .unknown, "实际根目录不一致")
+        check(externalMount(owner: 501).mountOrigin == .systemReadOnly,
+              "系统原生 NTFS 只读挂载可以由当前会话用户拥有")
+        check(externalMount(readOnly: false).mountOrigin == .unknown, "ntfs 可写时不归为系统只读")
+        check(record(["MountPoint": ordinaryPath, "Internal": true], state: native.verifiedMount).mountOrigin == .unknown,
+              "内部卷不归入外置系统只读路径")
+        let managedPath = "/private/var/db/com.blteam.ntfsworkbench.mounts/501/AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE/volume"
+        for type in ["ntfs", "macfuse"] {
+            let managed = MountedFileSystem(type: type, source: live.source, mountPoint: managedPath,
+                identity: live.identity, ownerID: 0, isReadOnly: type == "ntfs")
+            let volume = record(["MountPoint": managedPath], state: managed)
+            check(volume.mountOrigin == .writeFlow && volume.canOfferUnmount, "受管的 \(type) 正确归属和保留正常卸载")
+        }
+        print("通过：23 项挂载状态与操作保护，另有 14 项挂载来源检查。未执行挂载或卸载。")
     }
 
     private static func check(_ value: @autoclosure () -> Bool, _ name: String) {
