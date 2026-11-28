@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>NTFS 畅写 · 来自用户反馈的更新</title>
-<meta name="description" content="NTFS 畅写 0.3.2 兼容预览改进挂载来源说明、磁盘工具操作指引和脱敏诊断。提供 Intel 与 Apple 芯片通用包，实际兼容范围见发行核验。" />
+<meta name="description" content="NTFS 畅写 0.3.3 兼容预览为符合条件的外置 NTFS 卷增加应用内读写切换。提供 Intel 与 Apple 芯片通用包，实际兼容范围见发行核验。" />
 <meta property="og:title" content="NTFS 畅写 · 来自用户反馈的更新" />
 <meta property="og:image" content="https://dososo.github.io/ntfs-writeflow/logo.png" />
 <link rel="icon" href="logo.png" />
@@ -52,18 +52,18 @@
     <img src="logo.png" alt="NTFS 畅写图标" width="56" height="56" />
     <div>
       <h1>NTFS 畅写</h1>
-      <div class="sub">免费开源的 Mac NTFS 工具 · 0.3.2 兼容预览</div>
+      <div class="sub">免费开源的 Mac NTFS 工具 · 0.3.3 兼容预览</div>
     </div>
   </header>
 
-  <p class="intro">0.3.2 在磁盘详情中区分 macOS 原生只读、第三方驱动和畅写挂载，来源待核实时可刷新。系统只读外置卷可打开磁盘工具，按指引正常卸载后再由畅写尝试读写挂载。诊断可导出选中卷的脱敏状态和近期操作摘要。</p>
+  <p class="intro">macOS 26 及以上，启用文件系统扩展并授权管理员服务后，已由 macOS 原生只读挂载且满足条件的外置 NTFS 卷可从磁盘详情选择「切换为畅写读写」。应用先正常卸载原挂载，核对同一介质，再请求读写挂载。</p>
   <div class="actions">
-    <a class="btn primary" href="https://github.com/dososo/ntfs-writeflow/releases/download/v0.3.2/NTFS-WriteFlow-0.3.2-universal.dmg">下载 0.3.2 DMG</a>
-    <a class="btn" href="https://github.com/dososo/ntfs-writeflow/releases/download/v0.3.2/NTFS-WriteFlow-0.3.2-universal.zip">下载 0.3.2 ZIP</a>
-    <a class="btn" href="https://github.com/dososo/ntfs-writeflow/releases/tag/v0.3.2">0.3.2 源码与核验附件</a>
+    <a class="btn primary" href="https://github.com/dososo/ntfs-writeflow/releases/download/v0.3.3/NTFS-WriteFlow-0.3.3-universal.dmg">下载 0.3.3 DMG</a>
+    <a class="btn" href="https://github.com/dososo/ntfs-writeflow/releases/download/v0.3.3/NTFS-WriteFlow-0.3.3-universal.zip">下载 0.3.3 ZIP</a>
+    <a class="btn" href="https://github.com/dososo/ntfs-writeflow/releases/tag/v0.3.3">0.3.3 源码与核验附件</a>
   </div>
   <div class="note">
-    <p><strong>0.3.2 是兼容预览。</strong> 最低运行目标为 macOS 13。Intel 实体机、13／14 实体兼容链和报告者原设备仍待验收，当前版本的实际验证范围见同版发行附件。</p>
+    <p><strong>0.3.3（构建 15）是兼容预览。</strong> 最低运行目标为 macOS 13。同一签名包已在 macOS 26.4 苹果芯片虚拟机上用测试镜像完成切换、写入复读、正常卸载、只读重挂及拒绝写入。Intel 实体机和报告者原设备仍待验收。</p>
   </div>
 
   <h2 class="h2">0.3.1 历史更新片 · 64 秒</h2>
@@ -141,9 +141,9 @@
     <li><b>历史实盘记录</b> 构建 11 在本机 macOS 26.6.2 挂载返回 69，系统没有找到待调用的模块，未完成实盘写入。<a href="https://github.com/dososo/ntfs-writeflow/issues/3">问题 #3</a> 的原环境仍待复测。</li>
     <li><b>硬件范围未补齐：</b>Intel实体、13／14实体兼容链未验，Rosetta不代表Intel硬件；13／14虚拟机只通过安装、界面和限制提示等分项。26.0～26.3实际系统、Windows、掉电和长期压力等也仍待验。</li>
     <li><b>性能待验</b> 大文件延迟、吞吐量和与 Paragon 的同条件对比均待测试。</li>
-    <li><b>按版本核验</b> macOS 15.4 的镜像完整链记录属于历史构建 10。0.3.2 的实际验证范围、签名、公证和源码见同版发行附件。</li>
+    <li><b>按版本核验</b> macOS 15.4 的镜像完整链记录属于历史构建 10。0.3.3 的实际验证范围、签名、公证和源码见同版发行附件。</li>
   </ul>
-  <p class="sub2"><a href="https://github.com/dososo/ntfs-writeflow/blob/c58e0a92a30c202baaa5ee86a06bc217e1cb49b8/发布/0.3.1可核验说明.md">0.3.1 历史核验</a> · <a href="https://github.com/dososo/ntfs-writeflow/releases/tag/v0.3.2">0.3.2 安装包、源码与核验附件</a></p>
+  <p class="sub2"><a href="https://github.com/dososo/ntfs-writeflow/blob/c58e0a92a30c202baaa5ee86a06bc217e1cb49b8/发布/0.3.1可核验说明.md">0.3.1 历史核验</a> · <a href="https://github.com/dososo/ntfs-writeflow/releases/tag/v0.3.2">0.3.2 历史发行</a> · <a href="https://github.com/dososo/ntfs-writeflow/releases/tag/v0.3.3">0.3.3 安装包、源码与核验附件</a></p>
 
   <h2 class="h2">0.1.1历史演示 · 36秒</h2>
   <p class="sub2">下方录屏记录了 0.1.1 在专用测试镜像上的操作，等待过程已加速并标注。</p>
