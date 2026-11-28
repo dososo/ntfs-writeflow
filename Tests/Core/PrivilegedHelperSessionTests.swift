@@ -18,8 +18,9 @@ import Darwin
             check(invocation.0 == "/bin/launchctl" && Array(invocation.1.prefix(7)) ==
                   ["asuser", "501", "/sbin/mount", "-F", "-t", "blntfs", "-o"],
                   "必须在可信连接用户的登录会话内执行固定挂载程序")
-            check(invocation.1[7] == "\(readOnly ? "ro" : "rw"),nosuid,nodev,noowners,nobrowse,writeflow-media-id=123",
-                  "挂载选项只能来自固定策略和介质标识")
+            let proof = readOnly ? "" : ",writeflow-ready-token=\(token)"
+            check(invocation.1[7] == "\(readOnly ? "ro" : "rw"),nosuid,nodev,noowners,nobrowse,writeflow-media-id=123\(proof)",
+                  "挂载选项只能来自固定策略、介质标识和本次写入凭据")
             check(Array(invocation.1.suffix(2)) == ["/dev/disk9999", PrivilegedMountConfiguration.namespace + "/501/\(token)/volume"],
                   "设备与路径必须规范且由助手派生")
             check(try HelperCommand.environment(for: invocation.0, mountUserID: 501) ==

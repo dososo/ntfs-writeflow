@@ -123,6 +123,7 @@ actor DiskService {
         var observed = volume
         observed.writeReady = nil
         guard volume.needsWriteReadiness, volume.isMountedByWriteFlow, let mounted = volume.mountedFileSystem,
+              mounted.ownerID == 0,
               let mediaID = volume.mediaRegistryID, mediaID > 0,
               let wholeID = volume.wholeMediaRegistryID, wholeID > 0,
               let token = PrivilegedMountConfiguration.token(mountPoint: mounted.mountPoint, userID: userID),
@@ -163,8 +164,9 @@ actor DiskService {
                             wholeMediaRegistryID: binding.wholeMediaRegistryID, mountedFileSystem: mounted)
     }
 
-    func mount(_ expected: VolumeRecord, readOnly: Bool) async throws {
-        _ = try await mountAndVerify(expected, readOnly: readOnly)
+    @discardableResult
+    func mount(_ expected: VolumeRecord, readOnly: Bool) async throws -> MountedFileSystem {
+        try await mountAndVerify(expected, readOnly: readOnly)
     }
 
     private func mountAndVerify(_ expected: VolumeRecord, readOnly: Bool) async throws -> MountedFileSystem {
@@ -182,7 +184,9 @@ actor DiskService {
             throw DiskOperationError(message: "系统未确认介质可写，只能请求只读挂载。", diagnostic: .mediaWriteUnconfirmed)
         }
         try binding.validateMediaIdentity(expected)
-        if StorageBackend.requiresManagedMount || access("/dev/r\(expected.id)", readOnly ? R_OK : R_OK | W_OK) != 0 {
+        let backend = PrivilegedMountBackend.select(readOnly: readOnly)
+        let needsWriteProof = FSKitWriteReadiness.requires(backend: backend, readOnly: readOnly)
+        if StorageBackend.requiresManagedMount || needsWriteProof || access("/dev/r\(expected.id)", R_OK) != 0 {
             let request = PrivilegedMountRequest(deviceID: expected.id, mediaRegistryID: mediaID,
                 wholeMediaRegistryID: wholeMediaID, mediaByteCount: expected.mediaByteCount, readOnly: readOnly)
             let result: PrivilegedMountResult
@@ -195,8 +199,7 @@ actor DiskService {
             } else {
                 result = try await PrivilegedMountClient.mount(request)
             }
-            let backend = PrivilegedMountBackend.select(readOnly: readOnly)
-            guard !FSKitWriteReadiness.requires(backend: backend, readOnly: readOnly) || result.writeReady == true else {
+            guard !needsWriteProof || result.writeReady == true else {
                 throw DiskOperationError(message: "系统已挂载，但扩展内部写入未就绪；请刷新核验或正常卸载。", diagnostic: .writeNotReady)
             }
             guard let mounted = try rawRecord(expected.id).map({
@@ -209,12 +212,12 @@ actor DiskService {
         }
         let path = try makeMountPoint()
         do {
-            let options = "\(readOnly ? "ro" : "rw"),nosuid,nodev,nobrowse,writeflow-media-id=\(mediaID)"
+            let options = "ro,nosuid,nodev,nobrowse,writeflow-media-id=\(mediaID)"
             _ = try run(["-F", "-t", "blntfs", "-o", options, "/dev/\(expected.id)", path], executable: "/sbin/mount")
             guard let mounted = try await record(expected.id), expected.matchesMediaIdentity(of: mounted),
                   mounted.mountPoint == path, mounted.isMountedByWriteFlow,
                   let instance = mounted.verifiedMount, instance.ownerID == geteuid(),
-                  mounted.access == (readOnly ? .readOnly : .readWrite) else {
+                  mounted.access == .readOnly else {
                 throw DiskOperationError(message: "系统返回后未确认预期挂载者、介质或读写状态。请刷新检查，不会自动改动其他卷。",
                     diagnostic: .mountVerification)
             }

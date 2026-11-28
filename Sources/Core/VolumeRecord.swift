@@ -25,8 +25,7 @@ enum StorageBackend: String, Sendable {
         version.majorVersion < 26 || (version.majorVersion == 26 && version.minorVersion < 4)
     }
     static func requiresWriteReadiness(on version: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) -> Bool {
-        version.majorVersion < 26 && (version.majorVersion > 15 ||
-            (version.majorVersion == 15 && version.minorVersion >= 4))
+        select(major: version.majorVersion, minor: version.minorVersion) == .fsKit
     }
     var title: String { self == .fsKit ? "FSKit" : "macFUSE 兼容后端" }
 }
@@ -146,7 +145,6 @@ struct VolumeRecord: Identifiable, Equatable, Sendable {
 
     var needsWriteReadiness: Bool {
         writeReadinessRequired && mountedFileSystem?.type == "blntfs"
-            && mountedFileSystem?.ownerID == 0 && mountedFileSystem?.managedToken != nil
             && mountedFileSystem?.isReadOnly == false
     }
 

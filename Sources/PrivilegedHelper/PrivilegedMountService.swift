@@ -24,18 +24,21 @@ final class PrivilegedMountEngine: @unchecked Sendable {
         if StorageBackend.requiresManagedMount { try namespace.requireNoPendingBridgeMount(for: request) }
         var ticket = try namespace.create(request)
         let path = try namespace.mountPoint(ticket.token)
+        let needsWriteProof = FSKitWriteReadiness.requires(backend: ticket.backend ?? .fsKit, readOnly: request.readOnly)
         var bridgeCommandSucceeded = false
         do {
             try media.validate(request)
+            if needsWriteProof || (usesBridge && ticket.backend != .nativeReadOnly) {
+                let runtime = try namespace.runtimeDirectory(for: ticket)
+                defer { close(runtime) }
+                _ = try LegacyRuntime.prepareMountHelper(in: runtime, userID: userID, token: ticket.token)
+                try media.validate(request)
+            }
             if ticket.backend == .nativeReadOnly {
                 let invocation = try NativeReadOnlyMount.invocation(request, userID: userID, token: ticket.token)
                 _ = try HelperCommand.runBridge(invocation.0, invocation.1)
                 bridgeCommandSucceeded = true
             } else if usesBridge {
-                let runtime = try namespace.runtimeDirectory(for: ticket)
-                defer { close(runtime) }
-                _ = try LegacyRuntime.prepareMountHelper(in: runtime, userID: userID, token: ticket.token)
-                try media.validate(request)
                 let invocation = try FSKitMountBridge.invocation(for: ticket)
                 _ = try HelperCommand.runBridge(invocation.0, invocation.1)
                 bridgeCommandSucceeded = true
@@ -54,7 +57,7 @@ final class PrivilegedMountEngine: @unchecked Sendable {
                 throw HelperFailure(message: "实际访问模式与请求不符，未报告挂载成功；可刷新后正常卸载此卷。")
             }
             var writeReady: Bool?
-            if mounted.type == "blntfs", FSKitWriteReadiness.requires(backend: ticket.backend ?? .fsKit, readOnly: request.readOnly) {
+            if needsWriteProof {
                 try verifyWriteReadiness(ticket, namespace: namespace, mounted: mounted, preparing: true)
                 writeReady = true
             }
@@ -117,11 +120,12 @@ final class PrivilegedMountEngine: @unchecked Sendable {
         let path = try namespace.mountPoint(token)
         let descriptor = handle.fileDescriptor
         try Self.validateUnmountDescriptor(descriptor, expected: before)
-        let lease: HelperNamespace.UnmountLease?
-        if #available(macOS 26.0, *) { lease = nil }
-        else { lease = try namespace.unmountLease(for: ticket) }
-        try ManagedUnmount.synchronizeAndUnmount(descriptor: descriptor, expected: before, legacyLease: lease,
-            validateMedia: { try HelperMedia(ticket.request).validate(ticket.request) })
+        // 准备子进程超时后仍可能持原卷租约，正常卸载须等它释放。
+        let lease = try namespace.unmountLease(for: ticket)
+        try withExtendedLifetime(lease) {
+            try ManagedUnmount.synchronizeAndUnmount(descriptor: descriptor, expected: before, legacyLease: lease,
+                validateMedia: { try HelperMedia(ticket.request).validate(ticket.request) })
+        }
         guard MountedFileSystemReader.read(path: path)?.identity != before.identity else {
             throw HelperFailure(message: "系统仍报告原挂载实例，未确认卸载完成。")
         }

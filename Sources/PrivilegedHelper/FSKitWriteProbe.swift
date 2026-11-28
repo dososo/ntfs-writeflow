@@ -34,7 +34,7 @@ enum FSKitWriteProbe {
         let ticket = try namespace.load(token)
         guard FSKitWriteReadiness.requires(backend: ticket.backend ?? .fsKit, readOnly: ticket.request.readOnly),
               ticket.fileSystemIdentity?.isEmpty == false else {
-            throw HelperFailure(message: "原凭据不适用旧系统写入检查。")
+            throw HelperFailure(message: "原凭据不适用 FSKit 写入检查。")
         }
         // 子进程即使超时仍保留租约；其退出前不得并发卸载或删除凭据。
         let lease = try namespace.unmountLease(for: ticket)

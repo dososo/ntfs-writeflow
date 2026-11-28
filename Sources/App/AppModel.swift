@@ -251,9 +251,15 @@ import ServiceManagement
         defer { isOperating = false }
         var verifyingResult = false
         do {
-            try await disks.mount(volume, readOnly: readOnly)
+            let instance = try await disks.mount(volume, readOnly: readOnly)
             verifyingResult = true
             apply(try await disks.snapshot())
+            let expectedAccess: VolumeAccess = readOnly ? .readOnly : .readWrite
+            guard records.contains(where: { volume.matchesMediaIdentity(of: $0) && $0.verifiedMount == instance
+                && $0.access == expectedAccess }) else {
+                throw DiskOperationError(message: "未确认此卷仍以请求的模式挂载。请刷新核对当前状态。",
+                    diagnostic: .mountVerification)
+            }
             operationMessage = readOnly ? "已由 NTFS 畅写以只读方式挂载。" : "已由 NTFS 畅写以读写方式挂载。"
             errorMessage = nil
             recordManualDiskResult(action, volume: volume, result: .succeeded)
@@ -374,7 +380,9 @@ import ServiceManagement
     func apply(_ snapshot: DiskSnapshot) {
         let current = snapshot.records.filter { !isDisappeared($0) }
         let revoked = ejectedMedia.reconcile(records: current, unreadableCount: snapshot.unreadableCount)
-        if revoked || snapshot.unreadableCount > 0 { operationMessage = nil }
+        let lostWriteReadiness = selectedVolume?.access == .readWrite
+            && current.contains { $0.id == selectedID && $0.access == .writeNotReady }
+        if revoked || lostWriteReadiness || snapshot.unreadableCount > 0 { operationMessage = nil }
         records = current
         unreadableCount = snapshot.unreadableCount
         inventoryIsCurrent = true

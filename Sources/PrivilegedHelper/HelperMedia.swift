@@ -15,7 +15,8 @@ enum HelperCommand {
             throw HelperFailure(message: "挂载调用参数无效。")
         }
         let path = PrivilegedMountConfiguration.namespace + "/\(userID)/\(token)/volume"
-        let options = "\(request.readOnly ? "ro" : "rw"),nosuid,nodev,noowners,nobrowse,writeflow-media-id=\(request.mediaRegistryID)"
+        var options = "\(request.readOnly ? "ro" : "rw"),nosuid,nodev,noowners,nobrowse,writeflow-media-id=\(request.mediaRegistryID)"
+        if !request.readOnly { options += "," + (try FSKitWriteReadiness.option(token: token)) }
         return ["-F", "-t", "blntfs", "-o", options, "/dev/\(request.deviceID)", path]
     }
 
@@ -140,9 +141,7 @@ enum FSKitMountBridge {
 
     static func systemArguments(for ticket: HelperTicket) throws -> [String] {
         _ = try arguments(for: ticket)
-        var values = try HelperCommand.systemMountArguments(ticket.request, userID: ticket.userID, token: ticket.token)
-        if !ticket.request.readOnly { values[4] += "," + (try FSKitWriteReadiness.option(token: ticket.token)) }
-        return values
+        return try HelperCommand.systemMountArguments(ticket.request, userID: ticket.userID, token: ticket.token)
     }
 
     static func invocation(for ticket: HelperTicket) throws -> (String, [String]) {

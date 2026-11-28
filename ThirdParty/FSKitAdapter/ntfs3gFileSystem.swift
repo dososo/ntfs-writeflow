@@ -206,29 +206,33 @@ final class ntfs3gFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations,
         do {
             // ntfs3gVolume takes ownership of the backend; on failure its init frees
             // the backend and runs cleanup itself.
+            let activationWritePolicy: ([String]) throws -> Bool = { selectedOptions in
+                try Self.validateIdentity(resource, options: selectedOptions)
+                return try !Self.resolvedMountReadOnly(selectedOptions, resourceWritable: resourceWritable,
+                    blockResource: resource is FSBlockDeviceResource)
+            }
             let legacyActivationPolicy: (([String]) throws -> Bool)?
+            let blockWritePreparationPolicy: (([String]) throws -> Bool)?
             if #unavailable(macOS 26.0) {
-                legacyActivationPolicy = { selectedOptions in
-                    try Self.validateIdentity(resource, options: selectedOptions)
-                    return try !Self.resolvedMountReadOnly(selectedOptions, resourceWritable: resourceWritable,
-                        blockResource: resource is FSBlockDeviceResource)
-                }
-            } else { legacyActivationPolicy = nil }
+                legacyActivationPolicy = activationWritePolicy
+                blockWritePreparationPolicy = nil
+            } else {
+                legacyActivationPolicy = nil
+                blockWritePreparationPolicy = resource is FSBlockDeviceResource ? activationWritePolicy : nil
+            }
             let validateWriteCapability: (([String]) throws -> Void)?
-            if #unavailable(macOS 26.0), let block = resource as? FSBlockDeviceResource {
+            if let block = resource as? FSBlockDeviceResource {
                 validateWriteCapability = { selectedOptions in
-                    // 仅探测原资源同步能力；完整预检与身份复核仍由原写入转换执行。
+                    // 同步检查和后续引擎切换始终使用系统已经打开的资源。
                     guard !Self.defaultsToReadOnly(selectedOptions) else { return }
                     try Self.validateIdentity(resource, options: selectedOptions)
-                    NSLog("[blntfs] 旧系统写前同步能力检查")
+                    NSLog("[blntfs] 写前同步能力检查")
                     try block.metadataFlush()
-                    NSLog("[blntfs] 旧系统写前同步能力检查通过")
+                    NSLog("[blntfs] 写前同步能力检查通过")
                 }
             } else { validateWriteCapability = nil }
-            let mountLoadOptions = legacyActivationPolicy == nil ? options.taskOptions : []
             let vol = try Self.volumeType().init(backend: made,
-                                       mountBackend: { mountOptions, currentReadOnly, readOnlyBackend in
-                                           let explicitOptions = mountLoadOptions + mountOptions
+                                       mountBackend: { explicitOptions, currentReadOnly, readOnlyBackend in
                                            try Self.validateIdentity(resource, options: explicitOptions)
                                            let readOnly = try Self.resolvedMountReadOnly(explicitOptions, resourceWritable: resourceWritable,
                                                blockResource: resource is FSBlockDeviceResource)
@@ -247,7 +251,8 @@ final class ntfs3gFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations,
                                        onContainerStatusChange: { [weak self] status in
                                            self?.containerStatus = status
                                        }, legacyActivationPolicy: legacyActivationPolicy,
-                                       legacyActivationOptions: options.taskOptions,
+                                       loadOptions: options.taskOptions,
+                                       blockWritePreparationPolicy: blockWritePreparationPolicy,
                                        validateWriteCapability: validateWriteCapability)
             self.volume = vol
             containerStatus = .ready

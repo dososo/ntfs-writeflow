@@ -1,6 +1,6 @@
 import Foundation
 
-// 仅旧FSKit的原资源写入准备；被动查询不得触发准备或接受盘上同名属性。
+// FSKit 原资源写入准备。被动查询不得触发准备或接受盘上同名属性。
 enum FSKitWriteReadiness {
     static let optionPrefix = "writeflow-ready-token="
     static let preparePrefix = "com.blteam.ntfsworkbench.write-prepare."

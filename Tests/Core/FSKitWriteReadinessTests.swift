@@ -9,9 +9,9 @@ import Foundation
         func rejects(_ text: String, _ work: () throws -> Void) {
             do { try work(); fatalError(text) } catch { count += 1 }
         }
-        for (major, minor, required) in [(13, 0, false), (15, 3, false), (15, 4, true), (25, 9, true), (26, 0, false)] {
+        for (major, minor, required) in [(13, 0, false), (15, 3, false), (15, 4, true), (25, 9, true), (26, 0, true), (26, 4, true), (27, 0, true)] {
             let version = OperatingSystemVersion(majorVersion: major, minorVersion: minor, patchVersion: 0)
-            check(FSKitWriteReadiness.requires(backend: .fsKit, readOnly: false, on: version) == required, "旧FSKit RW专用")
+            check(FSKitWriteReadiness.requires(backend: .fsKit, readOnly: false, on: version) == required, "FSKit 读写须有扩展回执")
             check(!FSKitWriteReadiness.requires(backend: .fsKit, readOnly: true, on: version), "RO不需要回执")
             check(!FSKitWriteReadiness.requires(backend: .macFUSE, readOnly: false, on: version), "macFUSE不误伤")
         }
@@ -92,12 +92,22 @@ import Foundation
         let oldData = try JSONSerialization.data(withJSONObject: oldResult)
         check(try JSONDecoder().decode(PrivilegedMountResult.self, from: oldData).writeReady == nil, "旧结果缺字段保持未知")
         let modern = OperatingSystemVersion(majorVersion: 26, minorVersion: 0, patchVersion: 0)
-        check(fresh(version: modern).access == .readWrite, "现代FSKit不误伤")
+        check(fresh(version: modern).access == .writeNotReady, "现代 FSKit 内核读写缺少回执时未就绪")
+        check(DiskService.applyingWriteReadiness([ready], to: fresh(version: modern), userID: 501).access == .readWrite,
+              "现代 FSKit 原挂载真回执通过")
+        let direct = MountedFileSystem(type: "blntfs", source: kernel.source,
+            mountPoint: "/private/tmp/ntfs-writeflow-501/\(token)", identity: kernel.identity, ownerID: 501, isReadOnly: false)
+        let directInfo = info.merging(["MountPoint": direct.mountPoint]) { _, new in new }
+        let directVolume = VolumeRecord(info: directInfo, mediaRegistryID: 9, wholeMediaRegistryID: 8,
+            mountedFileSystem: direct, writeReadinessRequired: StorageBackend.requiresWriteReadiness(on: modern))!
+        check(directVolume.access == .writeNotReady && directVolume.canOfferUnmount, "此前的前台直挂可正常卸载，缺少写入回执时不报告成功")
         let model = AppModel(defaults: UserDefaults(suiteName: "writeflow.readiness.\(UUID().uuidString)")!)
         model.apply(DiskSnapshot(records: [previouslyReady], unreadableCount: 0))
         check(model.selectedVolume?.access == .readWrite, "真实AppModel接收已就绪快照")
+        model.operationMessage = "已切换为畅写读写"
         model.apply(DiskSnapshot(records: [fresh()], unreadableCount: 0))
-        check(model.selectedVolume?.access == .writeNotReady && model.selectedVolume?.canOfferUnmount == true, "真实AppModel刷新撤销绿色并保留卸载")
+        check(model.selectedVolume?.access == .writeNotReady && model.selectedVolume?.canOfferUnmount == true
+              && model.operationMessage == nil, "刷新撤销就绪状态及成功提示，仍可正常卸载")
         let restarted = AppModel(defaults: UserDefaults(suiteName: "writeflow.readiness.restart.\(UUID().uuidString)")!)
         restarted.apply(DiskSnapshot(records: [fresh()], unreadableCount: 0))
         check(restarted.selectedVolume?.access == .writeNotReady, "重建真实AppModel无本地缓存真值")

@@ -29,6 +29,8 @@ import Darwin
                 wholeMediaRegistryID: 8, mediaByteCount: 67108864, readOnly: readOnly)
             let ticket = HelperTicket(userID: 501, token: token, request: request, backend: .fsKit)
             let options = try FSKitMountBridge.systemArguments(for: ticket)[4]
+            let managed = try HelperCommand.systemMountArguments(request, userID: 501, token: token)[4]
+            check(managed == options)
             check(options.contains("writeflow-ready-token=") == !readOnly)
             if !readOnly { check(options.hasSuffix("writeflow-ready-token=" + token)) }
         }

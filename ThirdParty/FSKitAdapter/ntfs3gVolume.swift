@@ -39,7 +39,8 @@ class ntfs3gVolume: FSVolume, FSVolume.Operations, FSVolume.PathConfOperations,
     private var pendingActivationWrite = false
     private var activationOpenItems: Set<UInt64> = []
     private var legacyActivationPolicy: (([String]) throws -> Bool)?
-    private let legacyActivationOptions: [String]
+    private let loadOptions: [String]
+    private var blockWritePreparationPolicy: (([String]) throws -> Bool)?
     private var validateWriteCapability: (([String]) throws -> Void)?
     private var writeCapabilityFailure: Error?
     private var deactivationFailure: Error?
@@ -68,7 +69,8 @@ class ntfs3gVolume: FSVolume, FSVolume.Operations, FSVolume.PathConfOperations,
          onContainerStatusChange: @escaping (FSContainerStatus) -> Void,
          legacyOpenUnlink: Bool = ntfs3gVolume.needsLegacyOpenUnlink,
          legacyActivationPolicy: (([String]) throws -> Bool)? = nil,
-         legacyActivationOptions: [String] = [],
+         loadOptions: [String] = [],
+         blockWritePreparationPolicy: (([String]) throws -> Bool)? = nil,
          validateWriteCapability: (([String]) throws -> Void)? = nil) throws {
         var err: Int32 = 0
         guard let h = nfsk_mount(backend.backend, true, &err) else {
@@ -101,7 +103,8 @@ class ntfs3gVolume: FSVolume, FSVolume.Operations, FSVolume.PathConfOperations,
         self.rootItem = root
         self.legacyOpenUnlink = legacyOpenUnlink
         self.legacyActivationPolicy = legacyActivationPolicy
-        self.legacyActivationOptions = legacyActivationPolicy == nil ? [] : legacyActivationOptions
+        self.loadOptions = loadOptions
+        self.blockWritePreparationPolicy = blockWritePreparationPolicy
         self.validateWriteCapability = validateWriteCapability
 
         let vid = FSVolume.Identifier(uuid: NTFSVolumeSupport.volumeUUID(serial: st.volume_serial, label: volName, sizeBytes: totalBytes))
@@ -123,6 +126,7 @@ class ntfs3gVolume: FSVolume, FSVolume.Operations, FSVolume.PathConfOperations,
         pendingActivationWrite = false
         activationOpenItems.removeAll()
         legacyActivationPolicy = nil
+        blockWritePreparationPolicy = nil
         validateWriteCapability = nil
         writePreparation = nil
         if let h = handle { _ = nfsk_umount(h); handle = nil }
@@ -233,7 +237,13 @@ class ntfs3gVolume: FSVolume, FSVolume.Operations, FSVolume.PathConfOperations,
 
     @available(macOS 26.4, *)
     var requestedMountOptions: FSVolume.MountOptions {
-        get { withLock { readOnly ? [.readOnly] : [] } }
+        get {
+            withLock {
+                // FSKit此时为已授权请求决定外层挂载模式，实际写入仍由准备回执门禁控制。
+                let awaitingPreparation = pendingActivationWrite && writePreparation != nil && writeCapabilityFailure == nil
+                return readOnly && !awaitingPreparation ? [.readOnly] : []
+            }
+        }
         set { }
     }
 
@@ -263,7 +273,7 @@ class ntfs3gVolume: FSVolume, FSVolume.Operations, FSVolume.PathConfOperations,
         try activate(taskOptions: options.taskOptions)
     }
 
-    // 激活保持只读；旧系统只记录许可，首次修改才执行完整写前门禁。
+    // 激活保持只读。带nonce的块资源须由原挂载根句柄显式准备。
     func activate(taskOptions: [String]) throws -> FSItem {
         NSLog("[blntfs] 激活输入：选项数=\(taskOptions.count) 默认只读=\(ntfs3gFileSystem.defaultsToReadOnly(taskOptions)) 有介质标记=\((try? ntfs3gFileSystem.expectedMediaID(taskOptions)) != nil)")
         try withLock {
@@ -271,15 +281,14 @@ class ntfs3gVolume: FSVolume, FSVolume.Operations, FSVolume.PathConfOperations,
             if let failure = writeCapabilityFailure { throw failure }
             guard !activated, !mounted, readOnly else { throw posixError(EBUSY) }
             do {
-                // 旧系统可能只在load传选项；许可、nonce、介质绑定与后续准备必须用同一完整上下文。
-                let selectedOptions = legacyActivationOptions + taskOptions
-                pendingActivationWrite = try legacyActivationPolicy?(selectedOptions) ?? false
-                if legacyActivationPolicy != nil {
-                    let token = try ntfs3gFileSystem.writeReadyToken(selectedOptions)
-                    if pendingActivationWrite, let token {
-                        guard let mediaID = try ntfs3gFileSystem.expectedMediaID(selectedOptions) else { throw posixError(ESTALE) }
-                        writePreparation = WritePreparation(token: token, mediaID: mediaID)
-                    }
+                let selectedOptions = loadOptions + taskOptions
+                let supportsPreparation = legacyActivationPolicy != nil || blockWritePreparationPolicy != nil
+                let token = supportsPreparation ? try ntfs3gFileSystem.writeReadyToken(selectedOptions) : nil
+                let policy = legacyActivationPolicy ?? (token == nil ? nil : blockWritePreparationPolicy)
+                pendingActivationWrite = try policy?(selectedOptions) ?? false
+                if pendingActivationWrite, let token {
+                    guard let mediaID = try ntfs3gFileSystem.expectedMediaID(selectedOptions) else { throw posixError(ESTALE) }
+                    writePreparation = WritePreparation(token: token, mediaID: mediaID)
                 }
                 activationOptions = selectedOptions
                 activated = true
@@ -300,22 +309,22 @@ class ntfs3gVolume: FSVolume, FSVolume.Operations, FSVolume.PathConfOperations,
                 NSLog("[blntfs] 停用输入：强制=\(options.contains(.force)) 旧策略=\(legacyActivationPolicy != nil) 已挂载=\(mounted) 有句柄=\(handle != nil) 原收尾错误=\(deactivationFailure != nil)")
             }
             if let failure = deactivationFailure { throw failure }
-            if mounted, legacyActivationPolicy != nil {
-                // 15.4实际正常卸载可能漏掉unmount回调；仅旧路径补同一收尾，不允许force或仍有打开项。
+            if mounted, legacyActivationPolicy != nil || writePreparation?.prepared == true {
+                // 正常卸载可能直接进入停用。仅为按写准备协议开启的现代卷和既有的旧系统路径补收尾。
                 guard !options.contains(.force), let h = handle else { throw posixError(EBUSY) }
                 // 根项由FSKit保留到卷停用，不等于仍有用户FD；真实占用先由正常kernel卸载拒绝。
                 let opened = nfsk_has_open_nonroot_items(h)
-                NSLog("[blntfs] 旧系统停用打开登记：全部=\(nfsk_has_open_items(h)) 非根=\(opened)")
+                NSLog("[blntfs] 停用打开登记：全部=\(nfsk_has_open_items(h)) 非根=\(opened)")
                 guard opened == 0 else { throw posixError(opened < 0 ? -opened : EBUSY) }
-                NSLog("[blntfs] 旧系统停用补收尾开始")
+                NSLog("[blntfs] 停用补收尾开始")
                 do {
                     try unmountLocked()
-                    NSLog("[blntfs] 旧系统停用补收尾成功：同步=0 关闭=0 只读重开=0")
+                    NSLog("[blntfs] 停用补收尾成功：同步=0 关闭=0 只读重开=0")
                 } catch {
                     deactivationFailure = error
                     teardownLocked()
                     onContainerStatusChange(.notReady(status: error))
-                    NSLog("[blntfs] 旧系统停用补收尾失败：错误码=\((error as NSError).code)")
+                    NSLog("[blntfs] 停用补收尾失败：错误码=\((error as NSError).code)")
                     throw error
                 }
             }
@@ -341,11 +350,17 @@ class ntfs3gVolume: FSVolume, FSVolume.Operations, FSVolume.PathConfOperations,
             guard !tornDown, handle != nil, activated else { throw posixError(ENXIO) }
             guard !mounted else { throw posixError(EBUSY) }
             if let failure = writeCapabilityFailure { throw failure }
+            let combined = activationOptions + taskOptions
             if let preparation = writePreparation {
                 // 握手前mount只记录选项，不允许系统后台回调抢先开启写入。
-                let combined = activationOptions + taskOptions
-                guard try ntfs3gFileSystem.writeReadyToken(combined) == preparation.token,
-                      try ntfs3gFileSystem.expectedMediaID(combined) == preparation.mediaID else { throw posixError(EINVAL) }
+                do {
+                    guard try ntfs3gFileSystem.writeReadyToken(combined) == preparation.token,
+                          try ntfs3gFileSystem.expectedMediaID(combined) == preparation.mediaID else { throw posixError(EINVAL) }
+                } catch {
+                    writeCapabilityFailure = error
+                    onContainerStatusChange(.notReady(status: error))
+                    throw error
+                }
                 activationOptions = combined
                 if ntfs3gFileSystem.defaultsToReadOnly(combined) {
                     pendingActivationWrite = false
@@ -353,17 +368,24 @@ class ntfs3gVolume: FSVolume, FSVolume.Operations, FSVolume.PathConfOperations,
                 }
                 return
             }
+            if blockWritePreparationPolicy != nil, try ntfs3gFileSystem.writeReadyToken(combined) != nil {
+                // 晚到的nonce或RW不能把缺少激活许可的挂载改成无握手写入。
+                guard ntfs3gFileSystem.defaultsToReadOnly(combined) else { throw posixError(EINVAL) }
+                activationOptions = combined
+                return
+            }
             NSLog("[blntfs] 挂载输入：挂载选项数=\(taskOptions.count)")
             try prepareMountLocked(taskOptions: taskOptions)
         }
     }
 
-    // 调用方持锁；正式mount和旧系统首次修改共用预检、身份及引擎所有权转换。
+    // 调用方持锁；挂载、写准备和旧系统延迟写入共用引擎切换。
     private func prepareMountLocked(taskOptions: [String]) throws {
         pendingActivationWrite = false
         let combinedOptions = activationOptions + taskOptions
         if let failure = writeCapabilityFailure { throw failure }
-        if readOnly {
+        let gatedPreparation = legacyActivationPolicy != nil || writePreparation != nil
+        if readOnly, gatedPreparation {
             do { try validateWriteCapability?(combinedOptions) }
             catch {
                 // 原引擎尚未关闭且未开启写入；保留RO供读取及正常卸载，不把能力失败变成ENXIO。
@@ -373,9 +395,8 @@ class ntfs3gVolume: FSVolume, FSVolume.Operations, FSVolume.PathConfOperations,
             }
         }
         NSLog("[blntfs] 引擎准备：激活选项数=\(activationOptions.count) 挂载选项数=\(taskOptions.count) 默认只读=\(ntfs3gFileSystem.defaultsToReadOnly(combinedOptions)) 有介质标记=\((try? ntfs3gFileSystem.expectedMediaID(combinedOptions)) != nil)")
-        let usesLegacyPreparation = legacyActivationPolicy != nil
         var preparedBackend: NTFSBackend?
-        if usesLegacyPreparation {
+        if gatedPreparation {
             do {
                 guard let previous = backend else { throw posixError(ENXIO) }
                 // 工厂只创建后端包装器，不开启RW引擎。先完成只读预检和身份复核，拒绝时原RO仍存活。
@@ -394,7 +415,7 @@ class ntfs3gVolume: FSVolume, FSVolume.Operations, FSVolume.PathConfOperations,
             }
         }
         do {
-            // 新RW引擎只在原RO关闭后开启；现代系统仍按原顺序预检与准备。
+            // 新RW引擎只在原RO关闭后开启。
             guard let previous = backend else { throw posixError(ENXIO) }
             if let h = handle {
                 let rc = nfsk_umount(h)
@@ -402,7 +423,7 @@ class ntfs3gVolume: FSVolume, FSVolume.Operations, FSVolume.PathConfOperations,
                 if rc != 0 { throw posixError(-rc) }
             }
             let replacement: NTFSBackend?
-            if usesLegacyPreparation {
+            if gatedPreparation {
                 replacement = preparedBackend
                 preparedBackend = nil
             } else {
@@ -429,6 +450,10 @@ class ntfs3gVolume: FSVolume, FSVolume.Operations, FSVolume.PathConfOperations,
             let rc = nfsk_statfs(h, &st)
             guard rc == 0 else { throw posixError(-rc) }
             readOnly = st.read_only != 0
+            if writePreparation != nil {
+                let status = nfsk_write_status(h)
+                guard status == 0 else { throw posixError(-status) }
+            }
             if #unavailable(macOS 26.4), readOnly && backend?.writable == true {
                 throw posixError(EROFS)
             }
@@ -463,7 +488,7 @@ class ntfs3gVolume: FSVolume, FSVolume.Operations, FSVolume.PathConfOperations,
             do { try unmountLocked() }
             catch {
                 failure = error
-                if legacyActivationPolicy != nil { deactivationFailure = error }
+                if legacyActivationPolicy != nil || writePreparation?.prepared == true { deactivationFailure = error }
                 teardownLocked()
             }
         }
