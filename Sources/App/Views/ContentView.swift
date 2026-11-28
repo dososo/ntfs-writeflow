@@ -65,7 +65,7 @@ struct ContentView: View {
                 Divider()
                 HStack(spacing: 8) {
                     Image(systemName: "wrench.and.screwdriver").foregroundStyle(.secondary)
-                    Text("开发验证版 · 系统镜像读写已验证，完整发布验收进行中")
+                    Text("兼容预览版 · 验证范围见本版本说明")
                     Spacer()
                     Button("查看诊断") { WorkbenchUICompatibility.open("diagnostics", model: model, using: openWindow) }.buttonStyle(.link)
                 }
