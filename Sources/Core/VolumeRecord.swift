@@ -63,6 +63,14 @@ enum VolumeAccess: String, Sendable {
     case writeNotReady = "写入未就绪"
 }
 
+enum NTFSMountOrigin: String, Sendable {
+    case unmounted = "未挂载"
+    case writeFlow = "NTFS 畅写"
+    case systemReadOnly = "macOS 原生只读"
+    case thirdParty = "第三方驱动"
+    case unknown = "待核实"
+}
+
 struct VolumeRecord: Identifiable, Equatable, Sendable {
     let id: String
     let name: String
@@ -153,9 +161,28 @@ struct VolumeRecord: Identifiable, Equatable, Sendable {
             && mediaRegistryID != nil && wholeMediaRegistryID != nil
     }
 
-    var isMountedByWriteFlow: Bool {
-        mountedFileSystem?.isWriteFlow == true && mountedFileSystem?.source == "/dev/\(id)"
-            && mountedFileSystem?.mountPoint == mountPoint
+    var verifiedMount: MountedFileSystem? {
+        guard let mountPoint, let mountedFileSystem,
+              mountedFileSystem.source == "/dev/\(id)", mountedFileSystem.mountPoint == mountPoint else { return nil }
+        return mountedFileSystem
+    }
+
+    var isMountedByWriteFlow: Bool { verifiedMount?.isWriteFlow == true }
+
+    var mountOrigin: NTFSMountOrigin {
+        guard mountPoint != nil else { return .unmounted }
+        guard isNTFS, let mount = verifiedMount else { return .unknown }
+        if mount.isWriteFlow { return .writeFlow }
+        switch mount.type.lowercased() {
+        case "ntfs" where mount.ownerID == 0 && mount.isReadOnly && !isProtected:
+            return .systemReadOnly
+        case "ufsd_ntfs", "tuxera_ntfs":
+            return .thirdParty
+        case "macfuse" where !isProtected:
+            return .thirdParty
+        default:
+            return .unknown
+        }
     }
 
     var canOfferUnmount: Bool {

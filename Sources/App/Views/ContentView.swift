@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct ContentView: View {
@@ -52,6 +53,8 @@ struct ContentView: View {
                         eject: { ejectTarget = volume },
                         mount: { readOnly in Task { await model.mount(volume, readOnly: readOnly) } },
                         unmount: { Task { await model.unmount(volume) } },
+                        refresh: { Task { await model.refresh() } },
+                        openDiskUtility: openDiskUtility,
                         autoMode: model.autoMode(for: volume),
                         canRememberAutoWrite: model.canRememberAutoWrite(volume),
                         autoStatus: model.autoStatus,
@@ -89,6 +92,13 @@ struct ContentView: View {
             } message: { target in
                 Text("将弹出“\(target.name)”所在的整块磁盘及其所有分卷。请先保存正在编辑的文件。")
             }
+    }
+
+    private func openDiskUtility() {
+        let url = URL(fileURLWithPath: "/System/Applications/Utilities/Disk Utility.app", isDirectory: true)
+        if !NSWorkspace.shared.open(url) {
+            model.errorMessage = "未能打开磁盘工具。请通过聚焦搜索打开「磁盘工具」。"
+        }
     }
 
     @ViewBuilder private var emptyState: some View {

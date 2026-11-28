@@ -8,8 +8,46 @@ struct DiskSnapshot: Sendable {
 }
 
 struct DiskOperationError: LocalizedError {
+    enum Diagnostic: Sendable {
+        case mountConditions, mediaWriteUnconfirmed, writeNotReady, mountVerification
+        case systemExit(Int32), systemSignal(Int32)
+        case helperUnauthorized, helperConnection, helperInterrupted, helperCall, helperTimeout, helperRejected, helperInvalidReply
+
+        var summary: String {
+            switch self {
+            case .mountConditions: "卷身份或挂载状态不满足条件"
+            case .mediaWriteUnconfirmed: "介质尚未确认可写"
+            case .writeNotReady: "扩展写入未就绪"
+            case .mountVerification: "挂载结果核验未通过"
+            case .systemExit(let code): "系统命令退出码 \(code)"
+            case .systemSignal(let signal): "系统命令由信号 \(signal) 终止"
+            case .helperUnauthorized: "管理员服务未授权"
+            case .helperConnection: "管理员服务连接不可用"
+            case .helperInterrupted: "管理员服务连接中断"
+            case .helperCall: "管理员服务调用失败"
+            case .helperTimeout: "管理员服务回包超时"
+            case .helperRejected: "管理员服务返回操作失败"
+            case .helperInvalidReply: "管理员服务回包无效"
+            }
+        }
+
+        var needsStateVerification: Bool {
+            switch self {
+            case .writeNotReady, .mountVerification, .helperConnection, .helperInterrupted,
+                 .helperCall, .helperTimeout, .helperInvalidReply: true
+            default: false
+            }
+        }
+    }
+
     let message: String
+    let diagnostic: Diagnostic?
     var errorDescription: String? { message }
+
+    init(message: String, diagnostic: Diagnostic? = nil) {
+        self.message = message
+        self.diagnostic = diagnostic
+    }
 }
 
 actor DiskService {
@@ -133,10 +171,11 @@ actor DiskService {
               let binding = bindings[mediaID],
               let current = try await record(expected.id), expected.matchesMediaIdentity(of: current),
               expected.volumeUUID == current.volumeUUID, current.canOfferMount else {
-            throw DiskOperationError(message: "卷身份已变化、已被挂载或不符合外部 NTFS 卷条件，请刷新后重试。")
+            throw DiskOperationError(message: "卷身份已变化、已被挂载或不符合外部 NTFS 卷条件，请刷新后重试。",
+                diagnostic: .mountConditions)
         }
         guard readOnly || current.writableMedia == true else {
-            throw DiskOperationError(message: "系统未确认介质可写，只能请求只读挂载。")
+            throw DiskOperationError(message: "系统未确认介质可写，只能请求只读挂载。", diagnostic: .mediaWriteUnconfirmed)
         }
         try binding.validateMediaIdentity(expected)
         if StorageBackend.requiresManagedMount || access("/dev/r\(expected.id)", readOnly ? R_OK : R_OK | W_OK) != 0 {
@@ -154,7 +193,7 @@ actor DiskService {
             }
             let backend = PrivilegedMountBackend.select(readOnly: readOnly)
             guard !FSKitWriteReadiness.requires(backend: backend, readOnly: readOnly) || result.writeReady == true else {
-                throw DiskOperationError(message: "系统已挂载，但扩展内部写入未就绪；请刷新核验或正常卸载。")
+                throw DiskOperationError(message: "系统已挂载，但扩展内部写入未就绪；请刷新核验或正常卸载。", diagnostic: .writeNotReady)
             }
             guard let mounted = try rawRecord(expected.id).map({ Self.applyingWriteReadiness([result], to: $0, userID: geteuid()) }), expected.matchesMediaIdentity(of: mounted),
                   mounted.mountPoint == result.mountPoint, mounted.isMountedByWriteFlow,
@@ -166,7 +205,7 @@ actor DiskService {
                   result.mediaRegistryID == mediaID, result.wholeMediaRegistryID == expected.wholeMediaRegistryID,
                   result.deviceID == expected.id, result.readOnly == readOnly,
                   mounted.access == (readOnly ? .readOnly : .readWrite) else {
-                throw DiskOperationError(message: "管理员服务返回后未确认目标介质与挂载实例，请刷新检查。")
+                throw DiskOperationError(message: "管理员服务返回后未确认目标介质与挂载实例，请刷新检查。", diagnostic: .mountVerification)
             }
             return
         }
@@ -178,7 +217,8 @@ actor DiskService {
                   mounted.mountPoint == path, mounted.isMountedByWriteFlow,
                   mounted.mountedFileSystem?.ownerID == geteuid(),
                   mounted.access == (readOnly ? .readOnly : .readWrite) else {
-                throw DiskOperationError(message: "系统返回后未确认预期挂载者、介质或读写状态。请刷新检查，不会自动改动其他卷。")
+                throw DiskOperationError(message: "系统返回后未确认预期挂载者、介质或读写状态。请刷新检查，不会自动改动其他卷。",
+                    diagnostic: .mountVerification)
             }
         } catch {
             // 只删除本次创建且未成为挂载点的空目录；不递归清理。
@@ -332,7 +372,7 @@ actor DiskService {
             return try await HelperEject.eject(request: request, handle: deviceHandle, userID: geteuid())
         } catch {
             let prefix = unmounted ? "部分分卷已卸载，但整盘弹出未确认。请勿断开磁盘。\n" : ""
-            throw DiskOperationError(message: prefix + error.localizedDescription)
+            throw DiskOperationError(message: prefix + error.localizedDescription, diagnostic: (error as? DiskOperationError)?.diagnostic)
         }
     }
 
@@ -358,7 +398,9 @@ actor DiskService {
         process.waitUntilExit()
         guard process.terminationStatus == 0 else {
             let detail = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            throw DiskOperationError(message: "系统磁盘操作未完成（\(process.terminationStatus)）。\n\(detail.prefix(600))")
+            let code = process.terminationStatus
+            let diagnostic: DiskOperationError.Diagnostic = process.terminationReason == .exit ? .systemExit(code) : .systemSignal(code)
+            throw DiskOperationError(message: "系统磁盘操作未完成（\(code)）。\n\(detail.prefix(600))", diagnostic: diagnostic)
         }
         return data
     }

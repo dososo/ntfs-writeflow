@@ -8,6 +8,8 @@ struct VolumeDetailView: View {
     let eject: () -> Void
     let mount: (Bool) -> Void
     let unmount: () -> Void
+    let refresh: () -> Void
+    let openDiskUtility: () -> Void
     let autoMode: AutoMountMode
     let canRememberAutoWrite: Bool
     let autoStatus: String
@@ -67,8 +69,7 @@ struct VolumeDetailView: View {
                     Button("卸载此卷", action: unmount)
                         .disabled(busy || !current || !volume.canOfferUnmount)
                 } else if volume.isNTFS && volume.mountPoint != nil {
-                    Label("此卷由其他驱动或系统挂载。可安全弹出整盘；如需改由 NTFS 畅写挂载，请先通过原工具正常卸载此卷。", systemImage: "info.circle")
-                        .font(.callout).foregroundStyle(.secondary)
+                    externalMountGuidance
                 }
                 if !volume.canOfferEject && !volume.isProtectedForEject {
                     Label(volume.isNTFS ? "未确认整盘可弹出或介质身份，请刷新后重试。" : "其他文件系统仅供查看；本应用支持从 NTFS 卷安全弹出其所在整盘。", systemImage: "info.circle")
@@ -122,7 +123,10 @@ struct VolumeDetailView: View {
                 }
                 Grid(alignment: .leading, horizontalSpacing: 28, verticalSpacing: 16) {
                     row("文件系统", volume.fileSystemName.isEmpty ? "未识别" : volume.fileSystemName)
-                    row("实际挂载类型", volume.mountPoint == nil ? "未挂载" : (volume.mountedFileSystem?.type ?? "未核实"))
+                    if volume.isNTFS {
+                        row("挂载来源", current ? volume.mountOrigin.rawValue : "待刷新")
+                    }
+                    row("实际挂载类型", actualMountType)
                     row("挂载位置", volume.mountPoint ?? "未挂载")
                     row("设备", "/dev/\(volume.id)")
                     row("位置", volume.isInternal.map { $0 ? "内部磁盘" : "外部设备或磁盘映像" } ?? "系统未报告")
@@ -131,8 +135,8 @@ struct VolumeDetailView: View {
                 if volume.isProtected && !volume.isMountedByWriteFlow {
                     Label("此卷仅供查看。本应用不会弹出内部卷或系统路径下的卷。", systemImage: "lock.shield")
                         .font(.callout).foregroundStyle(.secondary)
-                } else if volume.isNTFS {
-                    Label(volume.isMountedByWriteFlow ? "当前卷由 NTFS 畅写提供访问。卸载卷与弹出整盘是两个不同操作。" : "此处显示系统当前的访问状态。本应用根据实际文件系统来源及自有挂载凭据确认是否由 NTFS 畅写提供访问。", systemImage: "info.circle")
+                } else if volume.isMountedByWriteFlow {
+                    Label("卸载此卷后，整盘仍保持连接。需要断开设备时，请安全弹出整盘。", systemImage: "info.circle")
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
@@ -141,6 +145,46 @@ struct VolumeDetailView: View {
             .frame(maxWidth: 760, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
+    }
+
+    private var actualMountType: String {
+        if volume.isNTFS && !current { return "待刷新" }
+        guard volume.mountPoint != nil else { return "未挂载" }
+        let mount = volume.isNTFS ? volume.verifiedMount : volume.mountedFileSystem
+        return mount?.type ?? "未核实"
+    }
+
+    private var externalMountGuidance: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if !current {
+                mountHint("正在显示上次读取的结果，请刷新后确认当前挂载来源。")
+            } else if volume.isProtected {
+                mountHint("这是受保护或位置尚未确认的卷，请先核对磁盘详情。")
+            } else {
+                switch volume.mountOrigin {
+                case .systemReadOnly:
+                    mountHint("macOS 当前以只读方式挂载此卷。请先保存文件并关闭正在使用此卷的程序，再在「磁盘工具」中选中此宗卷并点「卸载」。保持硬盘连接，回到这里刷新，显示「未挂载」后即可尝试「读写挂载」。")
+                case .thirdParty:
+                    mountHint("此卷由第三方驱动挂载。请先保存文件并关闭正在使用此卷的程序，再通过原工具正常卸载此卷，保持硬盘连接，回到这里刷新。显示「未挂载」后即可尝试「读写挂载」。")
+                case .unknown:
+                    mountHint("暂时无法确认此卷的挂载来源。请刷新状态；若仍待核实，可通过「查看诊断」导出诊断。")
+                case .unmounted, .writeFlow:
+                    EmptyView()
+                }
+            }
+            HStack(spacing: 10) {
+                if current && volume.mountOrigin == .systemReadOnly {
+                    Button("打开磁盘工具", action: openDiskUtility)
+                }
+                Button("刷新状态", action: refresh)
+            }
+            .disabled(busy)
+        }
+    }
+
+    private func mountHint(_ message: String) -> some View {
+        Label(message, systemImage: "info.circle")
+            .font(.callout).foregroundStyle(.secondary)
     }
 
     private func row(_ title: String, _ value: String) -> some View {

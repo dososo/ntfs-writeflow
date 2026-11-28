@@ -3,6 +3,22 @@ import Combine
 import ServiceManagement
 
 @MainActor final class AppModel: ObservableObject {
+    enum ManualDiskAction: String {
+        case mountReadOnly = "只读挂载"
+        case mountReadWrite = "读写挂载"
+        case unmount = "卸载此卷"
+        case eject = "安全弹出整盘"
+    }
+
+    enum ManualDiskResult: String {
+        case blocked = "前置条件不满足"
+        case unconfirmed = "结果待核实"
+        case succeeded = "已确认完成"
+        case failed = "失败"
+    }
+
+    private var lastManualDiskResult: (volume: VolumeRecord, summary: String)?
+
     @Published var records: [VolumeRecord] = []
     @Published var selectedID: String? {
         didSet { if oldValue != selectedID { operationMessage = nil } }
@@ -195,8 +211,10 @@ import ServiceManagement
         isOperating = true
         operationMessage = nil
         defer { isOperating = false }
+        var verifyingResult = false
         do {
             let receipt = try await disks.eject(volume)
+            verifyingResult = true
             let snapshot = try await disks.snapshot()
             apply(snapshot)
             if let reason = EjectVerification.unconfirmedReason(expected: volume, records: snapshot.records,
@@ -207,17 +225,21 @@ import ServiceManagement
             normalizeSelection()
             operationMessage = receipt.message
             errorMessage = nil
+            recordManualDiskResult(.eject, volume: volume, result: .succeeded)
         } catch {
             inventoryIsCurrent = false
             errorMessage = error is CancellationError ? "操作已取消，请刷新确认当前磁盘状态。" : error.localizedDescription
+            recordManualDiskFailure(.eject, volume: volume, error: error, verifyingResult: verifyingResult)
         }
     }
 
     func mount(_ volume: VolumeRecord, readOnly: Bool) async {
         recordSessionVerification("请求挂载")
         guard !isBusy, inventoryIsCurrent, !ejectedMedia.contains(volume) else { return }
+        let action: ManualDiskAction = readOnly ? .mountReadOnly : .mountReadWrite
         guard extensionDiagnostic.canAttemptManualMount else {
             errorMessage = StorageBackend.current == .macFUSE ? extensionDiagnostic.detail : "请先在系统设置 → 通用 → 登录项与扩展 → 按类别 → 文件系统扩展中启用 NTFSFileSystem。"
+            recordManualDiskResult(action, volume: volume, result: .blocked)
             return
         }
         guard autoCoordinator.beginManualOperation() else { return }
@@ -226,14 +248,18 @@ import ServiceManagement
         isOperating = true
         operationMessage = nil
         defer { isOperating = false }
+        var verifyingResult = false
         do {
             try await disks.mount(volume, readOnly: readOnly)
+            verifyingResult = true
             apply(try await disks.snapshot())
             operationMessage = readOnly ? "已由 NTFS 畅写以只读方式挂载。" : "已由 NTFS 畅写以读写方式挂载。"
             errorMessage = nil
+            recordManualDiskResult(action, volume: volume, result: .succeeded)
         } catch {
             inventoryIsCurrent = false
             errorMessage = error.localizedDescription
+            recordManualDiskFailure(action, volume: volume, error: error, verifyingResult: verifyingResult)
         }
     }
 
@@ -246,15 +272,33 @@ import ServiceManagement
         isOperating = true
         operationMessage = nil
         defer { isOperating = false }
+        var verifyingResult = false
         do {
             try await disks.unmount(volume)
+            verifyingResult = true
             apply(try await disks.snapshot())
             operationMessage = "卷已卸载，整盘仍连接。需要断开设备时，请点击“安全弹出整盘”。"
             errorMessage = nil
+            recordManualDiskResult(.unmount, volume: volume, result: .succeeded)
         } catch {
             inventoryIsCurrent = false
             errorMessage = error.localizedDescription
+            recordManualDiskFailure(.unmount, volume: volume, error: error, verifyingResult: verifyingResult)
         }
+    }
+
+    func recordManualDiskFailure(_ action: ManualDiskAction, volume: VolumeRecord, error: Error,
+                                 verifyingResult: Bool = false) {
+        let diagnostic = (error as? DiskOperationError)?.diagnostic
+        let unconfirmed = verifyingResult || error is CancellationError || diagnostic?.needsStateVerification == true
+        recordManualDiskResult(action, volume: volume, result: unconfirmed ? .unconfirmed : .failed, diagnostic: diagnostic)
+    }
+
+    func recordManualDiskResult(_ action: ManualDiskAction, volume: VolumeRecord, result: ManualDiskResult,
+                                diagnostic: DiskOperationError.Diagnostic? = nil) {
+        guard volume.isNTFS, volume.mediaRegistryID != nil, volume.wholeMediaRegistryID != nil else { return }
+        let summary = "\(action.rawValue) · \(result.rawValue)"
+        lastManualDiskResult = (volume, diagnostic.map { "\(summary) · \($0.summary)" } ?? summary)
     }
 
     func exportDiagnostics() {
@@ -262,7 +306,12 @@ import ServiceManagement
         panel.title = "导出本地诊断"
         panel.nameFieldStringValue = "NTFS畅写-诊断.txt"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        let text = """
+        do { try diagnosticReport.write(to: url, atomically: true, encoding: .utf8) }
+        catch { errorMessage = "诊断保存失败：\(error.localizedDescription)" }
+    }
+
+    var diagnosticReport: String {
+        """
         NTFS 畅写 · NTFS WriteFlow
         版本：\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "未知")（\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "未知")）预览版
         读写引擎：NTFS-3G（\(StorageBackend.current.title)）
@@ -270,16 +319,42 @@ import ServiceManagement
         生成时间：\(Date().formatted())
         系统：\(ProcessInfo.processInfo.operatingSystemVersionString)
         扩展状态：\(extensionDiagnostic.title)
-        扩展详情：\(extensionDiagnostic.detail)
+        可手动尝试挂载：\(extensionDiagnostic.canAttemptManualMount ? "是" : "否")
+        管理员服务：\(mountHelperStatus)
         可见文件系统卷数：\(records.filter(\.isVolume).count)
         NTFS 卷数：\(ntfsVolumes.count)
         无法读取的设备数：\(unreadableCount)
-        状态是否为本次有效读取：\(inventoryIsCurrent ? "是" : "否")
+        状态是否为本次有效读取：\(inventoryIsCurrent ? "是" : "否（清单已过期或尚未取得）")
+        \(selectedNTFSDiagnostic)
         验证范围：以本版本发布说明为准；历史测试不代表本次运行已验收
-        说明：此文件不包含卷名、挂载路径、卷标识、账户或用户文件内容。
+        说明：报告仅提供状态摘要，省略卷名、路径、介质标识和系统原始错误文本。
         """
-        do { try text.write(to: url, atomically: true, encoding: .utf8) }
-        catch { errorMessage = "诊断保存失败：\(error.localizedDescription)" }
+    }
+
+    private var selectedNTFSDiagnostic: String {
+        guard let volume = selectedVolume, volume.isNTFS else { return "所选 NTFS 卷：未选择" }
+        let mount = volume.verifiedMount
+        let type: String
+        if let actual = mount?.type.lowercased() {
+            let knownTypes = ["ntfs", "blntfs", "ufsd_ntfs", "tuxera_ntfs", "macfuse", "osxfuse", "fusefs"]
+            type = knownTypes.contains(actual) ? actual : "未识别"
+        } else {
+            type = volume.mountOrigin == .unmounted ? "未挂载" : "未核实"
+        }
+        let kernelReadOnly = mount.map { $0.isReadOnly ? "是" : "否" } ??
+            (volume.mountOrigin == .unmounted ? "不适用" : "未核实")
+        let operation: String
+        if let lastManualDiskResult, lastManualDiskResult.volume.matchesMediaIdentity(of: volume) {
+            operation = lastManualDiskResult.summary
+        } else {
+            operation = "暂无此卷的记录"
+        }
+        return """
+        所选 NTFS 卷的挂载来源：\(volume.mountOrigin.rawValue)
+        实际挂载类型：\(type)
+        内核只读：\(kernelReadOnly)
+        最近手动磁盘操作：\(operation)
+        """
     }
 
     func recordDisappearance(mediaID: UInt64) {
