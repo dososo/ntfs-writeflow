@@ -13,7 +13,7 @@ import AppKit
   let path = "/private/tmp/owned-test"
   if mounted { info["MountPoint"] = path }
   let fs = mounted ? MountedFileSystem(type:"blntfs",source:"/dev/disk99",mountPoint:path,identity:"test-instance",ownerID:501,isReadOnly:false) : nil
-  return VolumeRecord(info:info,mediaRegistryID:99,wholeMediaRegistryID:99,mountedFileSystem:fs)!
+  return VolumeRecord(info:info,mediaRegistryID:99,wholeMediaRegistryID:99,mountedFileSystem:fs,writeReady:mounted ? true : nil)!
  }
  var event: DiskEventSnapshot { DiskEventSnapshot(bsdName:"disk99",mediaID:99,volumeUUID:"volume",mediaSize:4096,deviceGUID:"guid",isInternal:false,volumeKind:"ntfs",mountPath:nil,contentHint:"Windows_NTFS") }
 }
@@ -38,7 +38,7 @@ import AppKit
   precondition(!model.autoEnabled)
   model.autoEnabled = true
   model.extensionDiagnostic = ExtensionDiagnostic(title:"测试",detail:"",isEnabled:true)
-  model.mountHelperEnabled = true
+  model.mountHelperState = .enabled
   let fingerprint = AutoMountFingerprint(volumeUUID:"volume",mediaByteCount:4096,deviceGUID:"guid")!
   precondition(model.autoPolicyStore.setMode(.readWrite,for:fingerprint))
   await model.processAutoEvent(DiskEvent(kind:.appeared,snapshot:fixture.event,isStartup:true))

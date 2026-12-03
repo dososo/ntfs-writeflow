@@ -11,6 +11,7 @@ struct VolumeDetailView: View {
     let refresh: () -> Void
     let openDiskUtility: () -> Void
     let switchToReadWrite: (() -> Void)?
+    let switchNeedsHelper: Bool
     let autoMode: AutoMountMode
     let canRememberAutoWrite: Bool
     let autoStatus: String
@@ -164,7 +165,13 @@ struct VolumeDetailView: View {
             } else {
                 switch volume.mountOrigin {
                 case .systemReadOnly:
-                    mountHint("macOS 当前以只读方式挂载此卷。请先保存文件并关闭正在使用此卷的程序，再在「磁盘工具」中选中此宗卷并点「卸载」。保持硬盘连接，回到这里刷新，显示「未挂载」后即可尝试「读写挂载」。")
+                    if switchToReadWrite != nil {
+                        mountHint("macOS 当前以只读方式挂载此卷。请先保存文件并关闭使用此卷的程序，再选择「切换为畅写读写」。")
+                    } else if switchNeedsHelper {
+                        mountHint("macOS 当前以只读方式挂载此卷。批准上方的管理员挂载服务后，即可在此尝试切换。")
+                    } else {
+                        mountHint("macOS 当前以只读方式挂载此卷。请先保存文件并关闭正在使用此卷的程序，再在「磁盘工具」中选中此宗卷并点「卸载」。保持硬盘连接，回到这里刷新，显示「未挂载」后即可尝试「读写挂载」。")
+                    }
                 case .thirdParty:
                     mountHint("此卷由第三方驱动挂载。请先保存文件并关闭正在使用此卷的程序，再通过原工具正常卸载此卷，保持硬盘连接，回到这里刷新。显示「未挂载」后即可尝试「读写挂载」。")
                 case .unknown:

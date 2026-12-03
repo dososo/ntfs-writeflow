@@ -96,6 +96,10 @@ import AppKit
         model?.scheduleSessionVerificationSamples()
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        model?.refreshMountHelperStatus()
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         presentMainWindow()
         model?.recordSessionVerification("重新打开")

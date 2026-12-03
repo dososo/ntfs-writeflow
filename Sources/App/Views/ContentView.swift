@@ -49,14 +49,18 @@ struct ContentView: View {
                     message("\(model.unreadableCount) 个设备状态暂时无法读取。", symbol: "info.circle", color: .secondary)
                 }
                 if let volume = model.selectedVolume {
+                    if model.shouldOfferMountHelperSetup(for: volume) {
+                        mountHelperNotice
+                    }
                     VolumeDetailView(volume: volume, busy: model.isBusy, current: model.inventoryIsCurrent,
                         open: { Task { await model.openInFinder(volume) } },
-                        eject: { ejectTarget = volume },
+                        eject: { if model.checkMountHelper(for: .eject, volume: volume) { ejectTarget = volume } },
                         mount: { readOnly in Task { await model.mount(volume, readOnly: readOnly) } },
                         unmount: { Task { await model.unmount(volume) } },
                         refresh: { Task { await model.refresh() } },
                         openDiskUtility: openDiskUtility,
                         switchToReadWrite: model.canSwitchToReadWrite(volume) ? { readWriteSwitchTarget = volume } : nil,
+                        switchNeedsHelper: model.canPrepareReadWriteSwitch(volume) && !model.mountHelperEnabled,
                         autoMode: model.autoMode(for: volume),
                         canRememberAutoWrite: model.canRememberAutoWrite(volume),
                         autoStatus: model.autoStatus,
@@ -128,6 +132,25 @@ struct ContentView: View {
                 Button("刷新磁盘") { Task { await model.refresh() } }.disabled(model.isBusy)
             }.multilineTextAlignment(.center).padding(28)
         }
+    }
+
+    private var mountHelperNotice: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "info.circle").foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("管理员挂载服务 · \(model.mountHelperState.title)").fontWeight(.semibold)
+                Text("这个步骤只需批准管理员挂载服务，完全磁盘访问属于文件隐私设置。")
+                Text(model.mountHelperState.guidance)
+                MountHelperSetupActions(model: model)
+                if let error = model.mountHelperConfigurationError {
+                    Text(error).foregroundStyle(.red).textSelection(.enabled)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .font(.callout).padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.orange.opacity(0.08))
     }
 
     private func message(_ text: String, symbol: String, color: Color) -> some View {

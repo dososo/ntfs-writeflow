@@ -2,18 +2,23 @@ import Darwin
 import Foundation
 
 extension AppModel {
-    func canSwitchToReadWrite(_ volume: VolumeRecord) -> Bool {
+    func canPrepareReadWriteSwitch(_ volume: VolumeRecord) -> Bool {
         guard #available(macOS 26.0, *) else { return false }
         return AppCapabilities.directMountEnabled && inventoryIsCurrent && !isBusy
-            && mountHelperEnabled && extensionDiagnostic.isEnabled && volume.canSwitchSystemReadOnlyToReadWrite(userID: geteuid())
+            && extensionDiagnostic.isEnabled && volume.canSwitchSystemReadOnlyToReadWrite(userID: geteuid())
+    }
+
+    func canSwitchToReadWrite(_ volume: VolumeRecord) -> Bool {
+        canPrepareReadWriteSwitch(volume) && mountHelperEnabled
     }
 
     func switchToReadWrite(_ volume: VolumeRecord) async {
-        guard canSwitchToReadWrite(volume), selectedVolume == volume,
-              autoCoordinator.beginManualOperation() else {
+        guard canPrepareReadWriteSwitch(volume), selectedVolume == volume else {
             errorMessage = "卷状态或运行条件已变化，请刷新后再尝试切换。"
             return
         }
+        guard checkMountHelper(for: .switchToReadWrite, volume: volume),
+              autoCoordinator.beginManualOperation() else { return }
         isOperating = true
         suppressAutomatic(for: volume)
         operationMessage = nil
@@ -55,8 +60,7 @@ extension AppModel {
             }
             let reason = error is CancellationError ? "操作已取消。" : error.localizedDescription
             errorMessage = "\(reason)\n\(switchStatus(for: volume))"
-            recordManualDiskResult(.switchToReadWrite, volume: volume, result: .unconfirmed,
-                diagnostic: (error as? DiskOperationError)?.diagnostic)
+            recordManualDiskFailure(.switchToReadWrite, volume: volume, error: error, verifyingResult: true)
         }
     }
 

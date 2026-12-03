@@ -74,7 +74,94 @@ private actor SuspendedReadiness {
             }
         }
         checkDiagnostics(check)
-        print("通过：\(checks)项异步实例重核与诊断导出回归；无系统枚举、XPC或挂载。")
+        await checkMountHelperApproval(check)
+        print("通过：\(checks)项异步实例重核、诊断与管理员服务回归；无系统枚举、XPC或挂载。")
+    }
+
+    @MainActor private static func checkMountHelperApproval(_ check: (Bool, String) -> Void) async {
+        check(MountHelperState(.notRegistered) == .notRegistered && MountHelperState(.requiresApproval) == .requiresApproval
+            && MountHelperState(.enabled) == .enabled && MountHelperState(.notFound) == .notFound, "准确映射 Apple 服务状态")
+        let knownStates: [MountHelperState] = [.notRegistered, .requiresApproval, .notFound, .unknown, .notQueried]
+        for state in knownStates {
+            do {
+                try PrivilegedMountClient.requireEnabled(state)
+                check(false, "未批准的状态不可提交服务请求")
+            } catch let error as DiskOperationError {
+                if case .helperUnavailable(let reported) = error.diagnostic {
+                    check(reported == state && error.message.contains(state.guidance), "底层报告实际服务状态及可采取的动作")
+                } else { check(false, "分类错误") }
+            } catch { check(false, "意外错误") }
+        }
+        check((try? PrivilegedMountClient.requireEnabled(.enabled)) != nil, "已授权通过状态校验")
+        for (major, minor, readOnly, expected) in [(13, 0, true, true), (15, 4, true, true), (15, 4, false, true),
+                  (26, 3, true, true), (26, 4, true, false), (26, 4, false, true), (27, 2, true, false)] {
+            let os = OperatingSystemVersion(majorVersion: major, minorVersion: minor, patchVersion: 0)
+            check(DiskService.mountNeedsHelper(readOnly: readOnly, on: os) == expected,
+                "当前挂载前置判断和底层路由一致")
+        }
+
+        var authorization = MountHelperState.notRegistered
+        var afterRegistration = MountHelperState.requiresApproval
+        var count = 0
+        let service = MountHelperRegistration(status: { authorization }, register: {
+            count += 1
+            authorization = afterRegistration
+            throw SimulatedFailure.rpc
+        })
+        let runtime = AutoMountRuntime(record: { _ in fatalError("前置测试不可读取磁盘") },
+            mount: { _, _ in fatalError("前置测试不可挂载") },
+            environment: { AutoMountEnvironment(isClear: true, reason: "模拟") },
+            sessionAllowed: { true }, loginState: { .notRegistered })
+        let model = AppModel(defaults: UserDefaults(suiteName: "writeflow.helper.\(UUID().uuidString)")!,
+                             autoMountRuntime: runtime, mountHelperRegistration: service)
+        let deviceID = "disk99s1"
+        let info: [String: Any] = ["DeviceIdentifier": deviceID, "ParentWholeDisk": "disk99", "FilesystemType": "ntfs",
+            "Internal": false, "Ejectable": true, "TotalSize": 4096, "WritableMedia": true]
+        let volume = VolumeRecord(info: info, mediaRegistryID: 9, wholeMediaRegistryID: 8)!
+        model.apply(DiskSnapshot(records: [volume], unreadableCount: 0))
+        model.extensionDiagnostic = ExtensionDiagnostic(title: "扩展已启用", detail: "", isEnabled: true)
+        model.refreshMountHelperStatus()
+        check(model.shouldOfferMountHelperSetup(for: volume), "有效外置卷上直接提供管理员服务入口")
+        check(volume.canOfferEject && volume.canOfferMount, "测试卷满足实际挂载和弹出入口")
+        await model.mount(volume, readOnly: false)
+        check(model.inventoryIsCurrent && model.records == [volume] && model.errorMessage == nil
+            && model.diagnosticReport.contains("读写挂载 · 前置条件不满足 · 管理员挂载服务 · 尚未配置"),
+            "前置拒绝保留清单并导出明确的登记状态")
+        await model.eject(volume)
+        check(model.inventoryIsCurrent && !model.isBusy
+            && model.diagnosticReport.contains("安全弹出整盘 · 前置条件不满足"), "弹出前拒绝并保留清单")
+        check(count == 0, "尝试磁盘操作或刷新时从不自动登记")
+        model.registerMountHelper()
+        check(count == 1 && model.mountHelperState == .requiresApproval && model.mountHelperConfigurationError == nil,
+            "系统已登记并待批准时忽略登记返回错误")
+        model.registerMountHelper()
+        check(count == 1 && model.mountHelperState == .requiresApproval, "待批准时不会重复登记")
+        authorization = .enabled
+        model.refreshMountHelperStatus()
+        check(model.checkMountHelper(for: .mountReadWrite, volume: volume) && model.inventoryIsCurrent
+            && !model.shouldOfferMountHelperSetup(for: volume) && count == 1, "批准后无需再次登记或使正常清单过期")
+        model.recordManualDiskFailure(.mountReadWrite, volume: volume,
+            error: DiskOperationError(message: "连接已关闭", diagnostic: .helperConnection))
+        check(model.mountHelperEnabled && model.diagnosticReport.contains("结果待核实 · 管理员服务连接不可用"),
+            "系统已批准时连接失败沿用独立诊断")
+        authorization = .requiresApproval
+        model.recordManualDiskFailure(.eject, volume: volume,
+            error: DiskOperationError(message: "连接已关闭", diagnostic: .helperConnection))
+        check(model.mountHelperState == .requiresApproval
+            && model.diagnosticReport.contains("结果待核实 · 管理员服务连接不可用"),
+            "连接错误重新查询已撤回的授权，保留实际错误类别")
+        check(!model.checkMountHelper(for: .eject, volume: volume), "实际请求前重查授权撤回")
+        authorization = .notRegistered
+        afterRegistration = .notRegistered
+        model.registerMountHelper()
+        check(count == 2 && model.mountHelperConfigurationError != nil, "登记确实失败时显示反馈")
+        authorization = .notFound
+        model.registerMountHelper()
+        check(count == 2 && model.mountHelperConfigurationError == nil
+            && model.mountHelperState.guidance.contains("应用程序"), "系统未找到服务时引导打开安装副本")
+        authorization = .unknown
+        model.registerMountHelper()
+        check(count == 2 && model.mountHelperState.guidance.contains("诊断"), "无法确认状态时提供诊断而非登记")
     }
 
     @MainActor private static func checkDiagnostics(_ check: (Bool, String) -> Void) {
@@ -91,10 +178,14 @@ private actor SuspendedReadiness {
         let selected = volume(deviceID: "disk71s1", mediaID: 2138609, type: "ntfs")
         let other = volume(deviceID: "disk71s2", mediaID: 2138610, type: "私有驱动名称\n/Users/private")
         let snapshot = DiskSnapshot(records: [selected, other], unreadableCount: 0)
-        let model = AppModel()
+        let runtime = AutoMountRuntime(record: { _ in nil }, mount: { _, _ in },
+            environment: { AutoMountEnvironment(isClear: true, reason: "模拟") },
+            sessionAllowed: { true }, loginState: { .notRegistered })
+        let service = MountHelperRegistration(status: { .requiresApproval }, register: { fatalError("诊断不可登记服务") })
+        let model = AppModel(autoMountRuntime: runtime, mountHelperRegistration: service)
         model.apply(snapshot)
         model.selectedID = selected.id
-        model.mountHelperStatus = "等待管理员在系统设置中批准"
+        model.mountHelperState = .requiresApproval
         model.extensionDiagnostic = ExtensionDiagnostic(title: "扩展已启用", detail: "扩展私有详情", isEnabled: true)
         model.errorMessage = "自由错误文本 /Users/private"
         model.recordManualDiskFailure(.mountReadWrite, volume: selected,

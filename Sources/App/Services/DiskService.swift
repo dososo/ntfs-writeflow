@@ -11,7 +11,8 @@ struct DiskOperationError: LocalizedError {
     enum Diagnostic: Sendable {
         case mountConditions, mediaWriteUnconfirmed, writeNotReady, mountVerification
         case systemExit(Int32), systemSignal(Int32)
-        case helperUnauthorized, helperConnection, helperInterrupted, helperCall, helperTimeout, helperRejected, helperInvalidReply
+        case helperUnavailable(MountHelperState)
+        case helperConnection, helperInterrupted, helperCall, helperTimeout, helperRejected, helperInvalidReply
 
         var summary: String {
             switch self {
@@ -21,7 +22,7 @@ struct DiskOperationError: LocalizedError {
             case .mountVerification: "挂载结果核验未通过"
             case .systemExit(let code): "系统命令退出码 \(code)"
             case .systemSignal(let signal): "系统命令由信号 \(signal) 终止"
-            case .helperUnauthorized: "管理员服务未授权"
+            case .helperUnavailable(let state): "管理员挂载服务 · \(state.title)"
             case .helperConnection: "管理员服务连接不可用"
             case .helperInterrupted: "管理员服务连接中断"
             case .helperCall: "管理员服务调用失败"
@@ -33,7 +34,7 @@ struct DiskOperationError: LocalizedError {
 
         var needsStateVerification: Bool {
             switch self {
-            case .writeNotReady, .mountVerification, .helperConnection, .helperInterrupted,
+            case .writeNotReady, .mountVerification, .helperUnavailable, .helperConnection, .helperInterrupted,
                  .helperCall, .helperTimeout, .helperInvalidReply: true
             default: false
             }
@@ -172,6 +173,13 @@ actor DiskService {
         try await mountAndVerify(expected, readOnly: readOnly)
     }
 
+    nonisolated static func mountNeedsHelper(readOnly: Bool,
+        on version: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) -> Bool {
+        let backend = PrivilegedMountBackend.select(readOnly: readOnly, on: version)
+        return StorageBackend.requiresManagedMount(on: version)
+            || FSKitWriteReadiness.requires(backend: backend, readOnly: readOnly, on: version)
+    }
+
     private func mountAndVerify(_ expected: VolumeRecord, readOnly: Bool) async throws -> MountedFileSystem {
         guard AppCapabilities.directMountEnabled else {
             throw DiskOperationError(message: "挂载入口正在完成介质身份验证，尚未开放。")
@@ -189,7 +197,7 @@ actor DiskService {
         try binding.validateMediaIdentity(expected)
         let backend = PrivilegedMountBackend.select(readOnly: readOnly)
         let needsWriteProof = FSKitWriteReadiness.requires(backend: backend, readOnly: readOnly)
-        if StorageBackend.requiresManagedMount || needsWriteProof {
+        if Self.mountNeedsHelper(readOnly: readOnly) {
             let request = PrivilegedMountRequest(deviceID: expected.id, mediaRegistryID: mediaID,
                 wholeMediaRegistryID: wholeMediaID, mediaByteCount: expected.mediaByteCount, readOnly: readOnly)
             let result: PrivilegedMountResult

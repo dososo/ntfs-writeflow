@@ -139,7 +139,7 @@ private struct ProbeContext: Decodable {
         let model = AppModel(defaults: defaults, autoMountRuntime: runtime)
         model.autoEnabled = true
         model.extensionDiagnostic = ExtensionDiagnostic(title: "测试注入", detail: "真实扩展由系统挂载核实", isEnabled: true)
-        model.mountHelperEnabled = true
+        model.mountHelperState = .enabled
         let fingerprint = AutoMountFingerprint(volumeUUID: nativeUUID, mediaByteCount: record.mediaByteCount, deviceGUID: "test-only-guid")!
         guard model.autoPolicyStore.setMode(.readWrite, for: fingerprint) else { throw Self.failure("测试规则保存失败") }
         if phase == "before-event" { try await checkpoint("before-event", record: record) }

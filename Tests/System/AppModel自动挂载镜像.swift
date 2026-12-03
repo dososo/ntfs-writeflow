@@ -64,7 +64,7 @@ import CryptoKit
         let model = AppModel(defaults:defaults,autoMountRuntime:runtime(clear:clear))
         model.autoEnabled = true
         model.extensionDiagnostic = ExtensionDiagnostic(title:"测试中",detail:"扩展由真实mount验证",isEnabled:true)
-        model.mountHelperEnabled = true
+        model.mountHelperState = .enabled
         return model
     }
 }
