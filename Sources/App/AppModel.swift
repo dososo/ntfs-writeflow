@@ -97,8 +97,8 @@ import ServiceManagement
     }
 
     init(defaults: UserDefaults = .standard, autoMountRuntime: AutoMountRuntime? = nil,
-         mountHelperRegistration: MountHelperRegistration = .system) {
-        self.mountHelperRegistration = mountHelperRegistration
+         mountHelperRegistration: MountHelperRegistration? = nil) {
+        self.mountHelperRegistration = mountHelperRegistration ?? .system
         autoDefaults = defaults
         autoRuntime = autoMountRuntime
         let store = AutoMountPolicyStore(defaults: defaults)
