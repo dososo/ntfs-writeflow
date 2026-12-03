@@ -19,7 +19,7 @@ import Darwin
         if mounted { info["MountPoint"] = path }
         let fs = mounted ? MountedFileSystem(type:"blntfs",source:"/dev/disk901",mountPoint:path,
             identity:"login-instance",ownerID:geteuid(),isReadOnly:false) : nil
-        return VolumeRecord(info:info,mediaRegistryID:901,wholeMediaRegistryID:901,mountedFileSystem:fs)!
+        return VolumeRecord(info:info,mediaRegistryID:901,wholeMediaRegistryID:901,mountedFileSystem:fs,writeReady:mounted ? true : nil)!
     }
     func makeModel() -> AppModel {
         let runtime = AutoMountRuntime(record: { [self] _ in
@@ -34,7 +34,7 @@ import Darwin
         }, environment: { AutoMountEnvironment(isClear:true,reason:"仅注入测试环境") },sessionAllowed: { true },loginState: { [self] in registrationState })
         let model = AppModel(defaults:UserDefaults(suiteName:"writeflow.login-test.\(UUID().uuidString)")!,autoMountRuntime:runtime)
         model.autoEnabled = true
-        model.mountHelperEnabled = true
+        model.mountHelperState = .enabled
         model.extensionDiagnostic = ExtensionDiagnostic(title:"测试",detail:"",isEnabled:true)
         _ = model.autoPolicyStore.setMode(.readWrite,for:AutoMountFingerprint(volumeUUID:"login-volume",mediaByteCount:4096,deviceGUID:"login-guid")!)
         return model

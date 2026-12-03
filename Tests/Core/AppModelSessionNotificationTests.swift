@@ -15,7 +15,7 @@ import Foundation
         if mounted { info["MountPoint"] = path }
         let fs = mounted ? MountedFileSystem(type:"blntfs",source:"/dev/disk909",mountPoint:path,
             identity:"session-instance",ownerID:geteuid(),isReadOnly:false) : nil
-        return VolumeRecord(info:info,mediaRegistryID:909,wholeMediaRegistryID:909,mountedFileSystem:fs)!
+        return VolumeRecord(info:info,mediaRegistryID:909,wholeMediaRegistryID:909,mountedFileSystem:fs,writeReady:mounted ? true : nil)!
     }
     func model() -> AppModel {
         let runtime = AutoMountRuntime(record: { [self] _ in
@@ -29,7 +29,7 @@ import Foundation
         sessionSnapshot:{ [self] in AutoMountSessionSnapshot(applicationActive:active, consoleUserCurrent:console, protectedDataAvailable:protected) })
         let result = AppModel(defaults:UserDefaults(suiteName:"writeflow.session.\(UUID().uuidString)")!,autoMountRuntime:runtime)
         result.startAutomaticSessionMonitoring(appCenter:app,workspaceCenter:workspace,distributedCenter:distributed)
-        result.autoEnabled = true; result.mountHelperEnabled = true
+        result.autoEnabled = true; result.mountHelperState = .enabled
         result.extensionDiagnostic = ExtensionDiagnostic(title:"注入",detail:"",isEnabled:true)
         _ = result.autoPolicyStore.setMode(.readWrite,for:AutoMountFingerprint(volumeUUID:"session-volume",mediaByteCount:4096,deviceGUID:"session-guid")!)
         return result

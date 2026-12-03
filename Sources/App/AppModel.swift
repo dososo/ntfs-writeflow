@@ -38,9 +38,10 @@ import ServiceManagement
     @Published var errorMessage: String?
     @Published var operationMessage: String?
     @Published var extensionDiagnostic = ExtensionDiagnostic.pending
-    @Published var mountHelperStatus = "尚未查询"
-    @Published var mountHelperNeedsApproval = false
-    @Published var mountHelperEnabled = false
+    @Published var mountHelperState = MountHelperState.notQueried
+    @Published private(set) var mountHelperConfigurationError: String?
+    var mountHelperEnabled: Bool { mountHelperState == .enabled }
+    private let mountHelperRegistration: MountHelperRegistration
     @Published var showOtherVolumes = UserDefaults.standard.bool(forKey: "showOtherVolumes") {
         didSet { UserDefaults.standard.set(showOtherVolumes, forKey: "showOtherVolumes"); normalizeSelection() }
     }
@@ -95,7 +96,9 @@ import ServiceManagement
         }
     }
 
-    init(defaults: UserDefaults = .standard, autoMountRuntime: AutoMountRuntime? = nil) {
+    init(defaults: UserDefaults = .standard, autoMountRuntime: AutoMountRuntime? = nil,
+         mountHelperRegistration: MountHelperRegistration? = nil) {
+        self.mountHelperRegistration = mountHelperRegistration ?? .system
         autoDefaults = defaults
         autoRuntime = autoMountRuntime
         let store = AutoMountPolicyStore(defaults: defaults)
@@ -143,32 +146,63 @@ import ServiceManagement
     }
 
     func refreshMountHelperStatus() {
-        let wasEnabled = mountHelperEnabled
-        let state = SMAppService.daemon(plistName: PrivilegedMountConfiguration.daemonPlistName).status
-        mountHelperEnabled = state == .enabled
-        mountHelperNeedsApproval = state == .requiresApproval
-        switch state {
-        case .enabled: mountHelperStatus = "已获系统授权"
-        case .requiresApproval: mountHelperStatus = "等待管理员在系统设置中批准"
-        case .notRegistered: mountHelperStatus = "尚未配置"
-        case .notFound: mountHelperStatus = "系统尚未识别挂载服务"
-        @unknown default: mountHelperStatus = "系统返回未知状态"
-        }
-        if wasEnabled && !mountHelperEnabled { cancelAutomaticWork() }
+        let previous = mountHelperState
+        mountHelperState = mountHelperRegistration.status()
+        if previous != mountHelperState { mountHelperConfigurationError = nil }
+        if previous == .enabled && !mountHelperEnabled { cancelAutomaticWork() }
         updateAutomaticApproval()
     }
 
     func registerMountHelper() {
-        do {
-            try SMAppService.daemon(plistName: PrivilegedMountConfiguration.daemonPlistName).register()
-            errorMessage = nil
-        } catch { errorMessage = "挂载服务配置未完成：\(error.localizedDescription)" }
+        guard !isBusy else { return }
         refreshMountHelperStatus()
-        // 系统可能在登记成功但尚待批准时返回权限错误；此时展示真实的待批准状态。
-        if mountHelperNeedsApproval { errorMessage = nil }
+        guard mountHelperState == .notRegistered else { return }
+        mountHelperConfigurationError = nil
+        var failure: String?
+        do { try mountHelperRegistration.register() }
+        catch { failure = error.localizedDescription }
+        refreshMountHelperStatus()
+        // 登记可以先发生，而系统批准尚未完成。直接跟随系统的最新状态。
+        if let failure, mountHelperState != .requiresApproval && !mountHelperEnabled {
+            mountHelperConfigurationError = "管理员挂载服务配置未完成。\(failure)"
+        }
     }
 
-    func openMountHelperApproval() { SMAppService.openSystemSettingsLoginItems() }
+    func openMountHelperApproval() {
+        refreshMountHelperStatus()
+        guard mountHelperState == .requiresApproval else { return }
+        SMAppService.openSystemSettingsLoginItems()
+    }
+
+    func shouldOfferMountHelperSetup(for volume: VolumeRecord) -> Bool {
+        guard !mountHelperEnabled else { return false }
+        return volume.canOfferEject
+            || (volume.canOfferMount && (volume.writableMedia == true || DiskService.mountNeedsHelper(readOnly: true)))
+            || Self.usesManagedUnmount(volume)
+            || canPrepareReadWriteSwitch(volume)
+    }
+
+    private static func usesManagedUnmount(_ volume: VolumeRecord) -> Bool {
+        guard volume.canOfferUnmount, let mount = volume.verifiedMount, mount.ownerID == 0 else { return false }
+        return PrivilegedMountConfiguration.token(mountPoint: mount.mountPoint, userID: geteuid()) != nil
+    }
+
+    func checkMountHelper(for action: ManualDiskAction, volume: VolumeRecord) -> Bool {
+        switch action {
+        case .mountReadOnly where !DiskService.mountNeedsHelper(readOnly: true): return true
+        case .unmount where !Self.usesManagedUnmount(volume): return true
+        default: break
+        }
+        refreshMountHelperStatus()
+        guard mountHelperEnabled else {
+            operationMessage = nil
+            errorMessage = nil
+            // 此处尚未交接磁盘操作，保留当前清单。批准后可重新选择操作。
+            recordManualDiskResult(action, volume: volume, result: .blocked, diagnostic: .helperUnavailable(mountHelperState))
+            return false
+        }
+        return true
+    }
 
     func unregisterMountHelper() async {
         guard !isBusy else { return }
@@ -205,7 +239,7 @@ import ServiceManagement
 
     func eject(_ volume: VolumeRecord) async {
         recordSessionVerification("请求弹出")
-        guard !isBusy, inventoryIsCurrent else { return }
+        guard !isBusy, inventoryIsCurrent, volume.canOfferEject, checkMountHelper(for: .eject, volume: volume) else { return }
         guard autoCoordinator.beginManualOperation() else { return }
         suppressAutomatic(for: volume)
         defer { autoCoordinator.endManualOperation(); Task { await drainAutomaticWork() } }
@@ -243,6 +277,7 @@ import ServiceManagement
             recordManualDiskResult(action, volume: volume, result: .blocked)
             return
         }
+        guard checkMountHelper(for: action, volume: volume) else { return }
         guard autoCoordinator.beginManualOperation() else { return }
         suppressAutomatic(for: volume)
         defer { autoCoordinator.endManualOperation(); Task { await drainAutomaticWork() } }
@@ -272,7 +307,8 @@ import ServiceManagement
 
     func unmount(_ volume: VolumeRecord) async {
         recordSessionVerification("请求卸载")
-        guard !isBusy, inventoryIsCurrent else { return }
+        guard !isBusy, inventoryIsCurrent, volume.canOfferUnmount,
+              checkMountHelper(for: .unmount, volume: volume) else { return }
         guard autoCoordinator.beginManualOperation() else { return }
         suppressAutomatic(for: volume)
         defer { autoCoordinator.endManualOperation(); Task { await drainAutomaticWork() } }
@@ -297,6 +333,11 @@ import ServiceManagement
     func recordManualDiskFailure(_ action: ManualDiskAction, volume: VolumeRecord, error: Error,
                                  verifyingResult: Bool = false) {
         let diagnostic = (error as? DiskOperationError)?.diagnostic
+        switch diagnostic {
+        case .helperUnavailable, .helperConnection, .helperInterrupted, .helperCall, .helperTimeout, .helperInvalidReply:
+            refreshMountHelperStatus()
+        default: break
+        }
         let unconfirmed = verifyingResult || error is CancellationError || diagnostic?.needsStateVerification == true
         recordManualDiskResult(action, volume: volume, result: unconfirmed ? .unconfirmed : .failed, diagnostic: diagnostic)
     }
@@ -327,7 +368,7 @@ import ServiceManagement
         系统：\(ProcessInfo.processInfo.operatingSystemVersionString)
         扩展状态：\(extensionDiagnostic.title)
         可手动尝试挂载：\(extensionDiagnostic.canAttemptManualMount ? "是" : "否")
-        管理员服务：\(mountHelperStatus)
+        管理员服务：\(mountHelperState.title)
         可见文件系统卷数：\(records.filter(\.isVolume).count)
         NTFS 卷数：\(ntfsVolumes.count)
         无法读取的设备数：\(unreadableCount)

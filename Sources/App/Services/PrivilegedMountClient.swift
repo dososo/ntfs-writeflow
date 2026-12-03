@@ -1,11 +1,63 @@
 import Foundation
 import ServiceManagement
 
+enum MountHelperState: Equatable, Sendable {
+    case notQueried, notRegistered, requiresApproval, enabled, notFound, unknown
+
+    init(_ status: SMAppService.Status) {
+        switch status {
+        case .notRegistered: self = .notRegistered
+        case .requiresApproval: self = .requiresApproval
+        case .enabled: self = .enabled
+        case .notFound: self = .notFound
+        @unknown default: self = .unknown
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .notQueried: "尚未查询"
+        case .notRegistered: "尚未配置"
+        case .requiresApproval: "等待管理员在系统设置中批准"
+        case .enabled: "已获系统授权"
+        case .notFound: "系统未找到挂载服务"
+        case .unknown: "系统返回未知状态"
+        }
+    }
+
+    var guidance: String {
+        switch self {
+        case .notQueried: "请刷新授权与磁盘状态。"
+        case .notRegistered: "请先点击「配置管理员挂载服务」，再按 macOS 提示继续。"
+        case .requiresApproval: "请打开系统授权设置，在「允许在后台运行」或「App 后台活动」中开启「NTFS 畅写」（也可能显示为 NTFSWriteFlow），并按提示由管理员批准。"
+        case .enabled: "管理员挂载服务已获系统授权。"
+        case .notFound: "请把 NTFSWriteFlow.app 放入「应用程序」，退出其他副本，再从那里打开并刷新状态。"
+        case .unknown: "请刷新授权与磁盘状态。若仍无法确认，可导出诊断。"
+        }
+    }
+}
+
+@MainActor
+struct MountHelperRegistration {
+    let status: () -> MountHelperState
+    let register: () throws -> Void
+
+    static var system: Self {
+        Self(status: { PrivilegedMountClient.authorizationState }, register: {
+            try SMAppService.daemon(plistName: PrivilegedMountConfiguration.daemonPlistName).register()
+        })
+    }
+}
+
 enum PrivilegedMountClient {
-    static func requireEnabled() throws {
-        guard SMAppService.daemon(plistName: PrivilegedMountConfiguration.daemonPlistName).status == .enabled else {
-            throw DiskOperationError(message: "物理磁盘挂载和安全弹出需要管理员服务。请在设置中配置并按系统提示授权。",
-                diagnostic: .helperUnauthorized)
+    static var authorizationState: MountHelperState {
+        MountHelperState(SMAppService.daemon(plistName: PrivilegedMountConfiguration.daemonPlistName).status)
+    }
+
+    static func requireEnabled(_ state: MountHelperState = authorizationState) throws {
+        guard state == .enabled else {
+            throw DiskOperationError(message: "管理员挂载服务：\(state.title)。\(state.guidance)",
+                diagnostic: .helperUnavailable(state))
         }
     }
 
@@ -64,7 +116,7 @@ enum PrivilegedMountClient {
             connection.remoteObjectInterface = interface
             let reply = HelperReply(continuation: continuation, connection: connection)
             connection.invalidationHandler = {
-                reply.finish(nil, "挂载服务连接已关闭，请确认系统授权后重试。", diagnostic: .helperConnection)
+                reply.finish(nil, "挂载服务连接已关闭。请刷新确认磁盘状态；若持续发生，请退出并从「应用程序」重新打开 NTFS 畅写。", diagnostic: .helperConnection)
             }
             connection.interruptionHandler = {
                 reply.finish(nil, "挂载服务中断，请刷新检查实际磁盘状态。", diagnostic: .helperInterrupted)
