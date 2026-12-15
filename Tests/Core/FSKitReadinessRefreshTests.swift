@@ -82,6 +82,8 @@ private actor SuspendedReadiness {
         check(MountHelperState(.notRegistered) == .notRegistered && MountHelperState(.requiresApproval) == .requiresApproval
             && MountHelperState(.enabled) == .enabled && MountHelperState(.notFound) == .notFound, "准确映射 Apple 服务状态")
         let knownStates: [MountHelperState] = [.notRegistered, .requiresApproval, .notFound, .unknown, .notQueried]
+        check((knownStates + [.enabled]).filter(\.canRequestRegistration) == [.notRegistered, .notFound],
+            "只有尚未配置和未找到状态允许用户登记")
         for state in knownStates {
             do {
                 try PrivilegedMountClient.requireEnabled(state)
@@ -102,11 +104,12 @@ private actor SuspendedReadiness {
 
         var authorization = MountHelperState.notRegistered
         var afterRegistration = MountHelperState.requiresApproval
+        var registrationError: Error? = SimulatedFailure.rpc
         var count = 0
         let service = MountHelperRegistration(status: { authorization }, register: {
             count += 1
             authorization = afterRegistration
-            throw SimulatedFailure.rpc
+            if let registrationError { throw registrationError }
         })
         let runtime = AutoMountRuntime(record: { _ in fatalError("前置测试不可读取磁盘") },
             mount: { _, _ in fatalError("前置测试不可挂载") },
@@ -124,7 +127,7 @@ private actor SuspendedReadiness {
         check(model.shouldOfferMountHelperSetup(for: volume), "有效外置卷上直接提供管理员服务入口")
         check(volume.canOfferEject && volume.canOfferMount, "测试卷满足实际挂载和弹出入口")
         await model.mount(volume, readOnly: false)
-        check(model.inventoryIsCurrent && model.records == [volume] && model.errorMessage == nil
+        check(model.inventoryIsCurrent && model.records == [volume] && model.mountHelperActionMessage?.contains("读写挂载") == true
             && model.diagnosticReport.contains("读写挂载 · 前置条件不满足 · 管理员挂载服务 · 尚未配置"),
             "前置拒绝保留清单并导出明确的登记状态")
         await model.eject(volume)
@@ -156,12 +159,63 @@ private actor SuspendedReadiness {
         model.registerMountHelper()
         check(count == 2 && model.mountHelperConfigurationError != nil, "登记确实失败时显示反馈")
         authorization = .notFound
+        afterRegistration = .notFound
+        registrationError = nil
+        model.refreshMountHelperStatus()
+        await model.mount(volume, readOnly: false)
+        check(count == 2 && model.inventoryIsCurrent && model.records == [volume] && !model.isBusy
+            && model.mountHelperActionMessage?.contains("系统未找到挂载服务") == true
+            && model.diagnosticReport.contains("读写挂载 · 前置条件不满足 · 管理员挂载服务 · 系统未找到挂载服务"),
+            "未找到时读写明确提示且不触发登记或磁盘操作")
+        model.selectedID = "disk98s1"
+        check(!model.checkMountHelper(for: .mountReadWrite, volume: volume) && model.selectedID == volume.id
+            && model.mountHelperActionMessage != nil, "菜单前置拦截后选中目标且保留本次提示")
+        if !DiskService.mountNeedsHelper(readOnly: true) {
+            check(model.checkMountHelper(for: .mountReadOnly, volume: volume) && model.mountHelperActionMessage == nil,
+                "可直接继续的只读操作清理上次读写拦截提示")
+        }
+        _ = model.checkMountHelper(for: .mountReadWrite, volume: volume)
         model.registerMountHelper()
-        check(count == 2 && model.mountHelperConfigurationError == nil
-            && model.mountHelperState.guidance.contains("应用程序"), "系统未找到服务时引导打开安装副本")
+        check(count == 3 && model.mountHelperConfigurationError?.contains("尚未确认登记") == true
+            && model.mountHelperState.guidance.contains("应用程序"), "显式重试且系统未确认时仍有反馈")
+        model.refreshMountHelperStatus()
+        check(model.mountHelperConfigurationError?.contains("尚未确认登记") == true, "相同状态刷新保留反馈")
+
+        registrationError = NSError(domain: "私人错误域", code: 108,
+            userInfo: [NSLocalizedDescriptionKey: "系统原始错误含 /Users/private"])
+        model.registerMountHelper()
+        check(count == 4 && model.mountHelperConfigurationError != nil
+            && model.diagnosticReport.contains("登记未确认")
+            && !model.diagnosticReport.contains("私人错误域") && !model.diagnosticReport.contains("/Users/private"),
+            "登记异常不导出原始错误")
+        afterRegistration = .requiresApproval
+        model.registerMountHelper()
+        check(count == 5 && model.mountHelperState == .requiresApproval && model.mountHelperConfigurationError == nil
+            && model.mountHelperActionMessage == nil, "未找到时重试可进入系统审批，清除旧的拦截提示")
         authorization = .unknown
         model.registerMountHelper()
-        check(count == 2 && model.mountHelperState.guidance.contains("诊断"), "无法确认状态时提供诊断而非登记")
+        check(count == 5 && model.mountHelperState.guidance.contains("诊断"), "无法确认状态时提供诊断而非登记")
+
+        authorization = .notFound
+        afterRegistration = .enabled
+        registrationError = nil
+        model.registerMountHelper()
+        model.registerMountHelper()
+        check(count == 6 && model.mountHelperEnabled && model.mountHelperConfigurationError == nil
+            && model.records == [volume], "重试可直接获准，已授权不重复登记或重放挂载")
+
+        authorization = .notFound
+        afterRegistration = .notFound
+        registrationError = MountHelperRegistration.Failure.incompleteBundle
+        model.registerMountHelper()
+        check(model.mountHelperConfigurationError?.contains("重新下载官方版本") == true
+            && model.diagnosticReport.contains("未提交系统登记"),
+            "包内校验失败给出重新安装建议")
+        registrationError = NSError(domain: NSPOSIXErrorDomain, code: 3,
+            userInfo: [NSLocalizedDescriptionKey: "系统原始错误含 /Users/private"])
+        model.registerMountHelper()
+        check(model.diagnosticReport.contains("NSPOSIXErrorDomain 3")
+            && !model.diagnosticReport.contains("/Users/private"), "报告保留已知系统错误域和数字错误码")
     }
 
     @MainActor private static func checkDiagnostics(_ check: (Bool, String) -> Void) {

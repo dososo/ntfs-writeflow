@@ -25,13 +25,15 @@ enum MountHelperState: Equatable, Sendable {
         }
     }
 
+    var canRequestRegistration: Bool { self == .notRegistered || self == .notFound }
+
     var guidance: String {
         switch self {
         case .notQueried: "请刷新授权与磁盘状态。"
         case .notRegistered: "请先点击「配置管理员挂载服务」，再按 macOS 提示继续。"
         case .requiresApproval: "请打开系统授权设置，在「允许在后台运行」或「App 后台活动」中开启「NTFS 畅写」（也可能显示为 NTFSWriteFlow），并按提示由管理员批准。"
         case .enabled: "管理员挂载服务已获系统授权。"
-        case .notFound: "请把 NTFSWriteFlow.app 放入「应用程序」，退出其他副本，再从那里打开并刷新状态。"
+        case .notFound: "请退出其他副本，从「应用程序」打开 NTFSWriteFlow.app，再点击「重新配置管理员挂载服务」。"
         case .unknown: "请刷新授权与磁盘状态。若仍无法确认，可导出诊断。"
         }
     }
@@ -39,11 +41,26 @@ enum MountHelperState: Equatable, Sendable {
 
 @MainActor
 struct MountHelperRegistration {
+    enum Failure: Error { case incompleteBundle }
+
     let status: () -> MountHelperState
     let register: () throws -> Void
 
     static var system: Self {
         Self(status: { PrivilegedMountClient.authorizationState }, register: {
+            let bundle = Bundle.main.bundleURL
+            let helper = "Contents/Library/HelperTools/\(LegacyRuntime.mountHelperName)"
+            let plist = bundle.appendingPathComponent("Contents/Library/LaunchDaemons")
+                .appendingPathComponent(PrivilegedMountConfiguration.daemonPlistName)
+            let executable = bundle.appendingPathComponent(helper).path
+            guard let data = try? Data(contentsOf: plist),
+                  let configuration = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+                  configuration["Label"] as? String == PrivilegedMountConfiguration.machServiceName,
+                  configuration["BundleProgram"] as? String == helper,
+                  FileManager.default.isExecutableFile(atPath: executable),
+                  (try? LegacyRuntime.verifyMountHelperSignature(at: executable)) != nil else {
+                throw Failure.incompleteBundle
+            }
             try SMAppService.daemon(plistName: PrivilegedMountConfiguration.daemonPlistName).register()
         })
     }

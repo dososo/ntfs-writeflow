@@ -88,6 +88,8 @@ struct MountHelperSetupActions: View {
             switch model.mountHelperState {
             case .notRegistered:
                 Button("配置管理员挂载服务") { model.registerMountHelper() }
+            case .notFound:
+                Button("重新配置管理员挂载服务") { model.registerMountHelper() }
             case .requiresApproval:
                 Button("打开系统授权设置") { model.openMountHelperApproval() }
             case .enabled where showRemoval:
@@ -144,7 +146,6 @@ struct WorkbenchMenu: View {
         if model.checkMountHelper(for: action, volume: volume) {
             Task { await operation() }
         } else {
-            model.selectedID = volume.id
             WorkbenchUICompatibility.open("main", model: model, using: openWindow)
         }
     }
