@@ -7,18 +7,18 @@
 在 Mac 上查看 NTFS 磁盘、选择读写方式，用完后正常卸载。
 
 [![许可](https://img.shields.io/badge/许可-GPL--2.0-168B86.svg)](LICENSE)
-[![版本](https://img.shields.io/badge/版本-0.3.4兼容预览-23334B.svg)](https://github.com/dososo/ntfs-writeflow/releases/tag/v0.3.4)
+[![版本](https://img.shields.io/badge/版本-0.3.5兼容预览-23334B.svg)](https://github.com/dososo/ntfs-writeflow/releases/tag/v0.3.5)
 [![架构](https://img.shields.io/badge/通用包-Intel%20%2B%20Apple%20Silicon-168B86.svg)](#我的mac能用吗)
 
-**[下载 DMG 安装包](https://github.com/dososo/ntfs-writeflow/releases/download/v0.3.4/NTFS-WriteFlow-0.3.4-universal.dmg)** · [下载 ZIP](https://github.com/dososo/ntfs-writeflow/releases/download/v0.3.4/NTFS-WriteFlow-0.3.4-universal.zip) · [全部附件与校验记录](https://github.com/dososo/ntfs-writeflow/releases/tag/v0.3.4)
+**[下载 DMG 安装包](https://github.com/dososo/ntfs-writeflow/releases/download/v0.3.5/NTFS-WriteFlow-0.3.5-universal.dmg)** · [下载 ZIP](https://github.com/dososo/ntfs-writeflow/releases/download/v0.3.5/NTFS-WriteFlow-0.3.5-universal.zip) · [全部附件与校验记录](https://github.com/dososo/ntfs-writeflow/releases/tag/v0.3.5)
 
-**[全部版本下载（8 个预览版本，42 个附件）](发布/全部版本下载.md)** · [全部发行说明](https://github.com/dososo/ntfs-writeflow/releases)
+**[全部版本下载（9 个预览版本，47 个附件）](发布/全部版本下载.md)** · [全部发行说明](https://github.com/dososo/ntfs-writeflow/releases)
 
 [简要介绍](README.en.md) · [版本变化](CHANGELOG.md) · [用户反馈与改进对照](发布/用户反馈与版本迭代对照.md)
 
 </div>
 
-**0.3.4（构建 16）是兼容预览。** 这次更新改进管理员挂载服务的授权引导。主应用最低支持 macOS 13，提供苹果芯片和 Intel 通用包。本版验证范围以同版核验附件为准。Intel 实体机、反馈者原盘和其他实体硬盘仍待验证，重要数据请先备份。
+**0.3.5（构建 19）是兼容预览。** 恢复管理员挂载服务配置入口，并核验部分被系统识别为 ExFAT 的 NTFS 卷。主应用最低支持 macOS 13，提供苹果芯片和 Intel 通用包。本版验证范围以同版核验附件为准。Intel 实体机、反馈者原盘和其他实体硬盘仍待验证，重要数据请先备份。
 
 ## 它能帮你做什么
 
@@ -48,7 +48,15 @@ macOS自带的NTFS访问通常只能读取。NTFS畅写把查看状态、选择�
 
 每项反馈对应的用法和限制，见[用户反馈与版本迭代对照](发布/用户反馈与版本迭代对照.md)。Intel、旧系统、自动挂载等是反馈主题归纳，不是假造的评论逐字引述。
 
-## 0.3.4 有什么变化
+## 0.3.5 有什么变化
+
+恢复管理员挂载服务配置入口，并核验部分被系统识别为 ExFAT 的 NTFS 卷。
+
+「设置 → 管理员挂载服务」显示「系统未找到挂载服务」时，点击「重新配置管理员挂载服务」。系统确认授权后，再手动重试磁盘操作。如果系统尚未确认登记，刷新后仍有问题时可导出诊断。
+
+[0.3.5 发行说明与核验附件](https://github.com/dososo/ntfs-writeflow/releases/tag/v0.3.5) · [全部版本下载](发布/全部版本下载.md)
+
+## 0.3.4 的历史更新
 
 - **按状态完成授权。** 在磁盘详情或「设置 → 管理员挂载服务」查看状态。尚未配置时点「配置管理员挂载服务」。等待批准时点「打开系统授权设置」，开启「NTFS 畅写」的后台活动并按提示批准。
 - **回到应用后重查授权。** 需要同时核对磁盘清单时，点「刷新授权与磁盘」。如果授权在操作途中变化，请按提示确认磁盘当前状态。已获授权时的连接和操作错误仍可查看诊断。
@@ -132,6 +140,7 @@ macOS自带的NTFS访问通常只能读取。NTFS畅写把查看状态、选择�
 
 | 范围 | 可以确认什么 |
 | --- | --- |
+| 0.3.5（构建 19） | 在 macOS 26.6.2（25G83）苹果芯片虚拟机，用最终公证包完成 NTFS 写入同步与复读、正常卸载、只读重挂与拒写、再次卸载后切回读写，并验证使用相同 MBR 分区类型的 ExFAT 对照卷。 |
 | 0.3.4（构建 16） | macOS 26.4 苹果芯片虚拟机验证管理员批准及恢复。恢复文件系统扩展后，同包测试镜像通过读写挂载、写入同步复读、正常卸载和只读重挂 |
 | 0.3.3（构建 15） | macOS 26.4 苹果芯片虚拟机的同一测试镜像通过应用内切换、写入和复读、正常卸载、只读重挂复读、拒绝写入和正常分离 |
 | 0.3.2（构建 12） | 已完成苹果芯片原生和 Rosetta 回归、样例界面检查，以及完整源码离线重建。本版完整读写流程、Intel 实体机及反馈者原硬盘仍待复测 |
@@ -150,7 +159,7 @@ macOS 27.2 的原实体盘环境仍待复测。仅凭相同退出码无法判断
 
 应用不需要账户，当前没有遥测或自动上传；文件操作在本机完成。主动导出的诊断摘要会隐藏卷名、挂载路径和账户等信息；自行分享截图或日志前仍需检查内容。
 
-[完整对应源码](https://github.com/dososo/ntfs-writeflow/releases/download/v0.3.4/NTFS-WriteFlow-0.3.4-source.tar.gz) · [源码与签名说明](发布/开源说明.md) · [第三方组件](第三方组件说明.md) · [GPL-2.0许可](LICENSE)
+[完整对应源码](https://github.com/dososo/ntfs-writeflow/releases/download/v0.3.5/NTFS-WriteFlow-0.3.5-source.tar.gz) · [源码与签名说明](发布/开源说明.md) · [第三方组件](第三方组件说明.md) · [GPL-2.0许可](LICENSE)
 
 开发者构建需要Apple Silicon Mac、macOS／Xcode26与相应SDK，以及XcodeGen、Autoconf、Automake和GNU Libtool。下载源码附件后可用离线准备脚本恢复依赖元数据；这不是给普通安装用户增加的步骤。构建与组件细节见[源码说明](发布/开源说明.md)、[管理员服务](发布/管理员挂载服务.md)及[技术验收历史](发布/版本说明.md)。
 

@@ -1,6 +1,6 @@
 # NTFS畅写 · 简要介绍
 
-[完整中文介绍](README.md) · [下载 0.3.4 兼容预览](https://github.com/dososo/ntfs-writeflow/releases/tag/v0.3.4) · [全部版本下载](发布/全部版本下载.md) · [更新记录](CHANGELOG.md)
+[完整中文介绍](README.md) · [下载 0.3.5 兼容预览](https://github.com/dososo/ntfs-writeflow/releases/tag/v0.3.5) · [全部版本下载](发布/全部版本下载.md) · [更新记录](CHANGELOG.md)
 
 NTFS畅写是免费开源的Mac应用，用一个原生界面查看NTFS磁盘状态、选择只读或读写、打开Finder，以及正常卸载和安全推出整盘。界面与维护文档使用中文。
 
@@ -13,12 +13,13 @@ NTFS畅写是免费开源的Mac应用，用一个原生界面查看NTFS磁盘状
 - **0.3.0**：Intel／Apple Silicon通用包，主程序及兼容前端最低macOS13；旧系统需自行安装批准macFUSE。这不是0.3.1首次新增。
 - **0.3.1**：修正旧系统写入准备、状态和卸载收尾；15.4起漏列模块时可手动交系统核验，明确关闭、错误和自动门槛不放宽；设置和诊断更容易看全。
 - **0.3.2** 说明当前挂载来源，为已确认的 macOS 原生只读外置卷提供磁盘工具入口，并补充脱敏诊断。
+- **0.3.5** 恢复管理员挂载服务重新配置入口，修复部分 NTFS 卷卸载后从列表消失、无法切回读写的问题。
 
 [每项反馈、改动、用法和限制](发布/用户反馈与版本迭代对照.md)。
 
 ## 安装与使用
 
-下载 0.3.4 的 [DMG](https://github.com/dososo/ntfs-writeflow/releases/download/v0.3.4/NTFS-WriteFlow-0.3.4-universal.dmg) 或 [ZIP](https://github.com/dososo/ntfs-writeflow/releases/download/v0.3.4/NTFS-WriteFlow-0.3.4-universal.zip)，核对同版校验清单，把应用放入固定的「应用程序」目录。按 [安装说明](发布/安装与卸载.md) 配置适用的文件系统组件和权限，再选择只读或读写。
+下载 0.3.5 的 [DMG](https://github.com/dososo/ntfs-writeflow/releases/download/v0.3.5/NTFS-WriteFlow-0.3.5-universal.dmg) 或 [ZIP](https://github.com/dososo/ntfs-writeflow/releases/download/v0.3.5/NTFS-WriteFlow-0.3.5-universal.zip)，核对同版校验清单，把应用放入固定的「应用程序」目录。按 [安装说明](发布/安装与卸载.md) 配置适用的文件系统组件和权限，再选择只读或读写。
 
 碰到已确认是系统原生只读的外置卷，先保存文件，再从详情页打开「磁盘工具」，选中该卷并点「卸载」。保持硬盘连接，回畅写刷新后再尝试读写挂载。由第三方驱动挂载的卷可用原工具正常卸载。
 
@@ -26,10 +27,10 @@ NTFS畅写是免费开源的Mac应用，用一个原生界面查看NTFS磁盘状
 
 ## 先了解这些限制
 
-当前是兼容预览。13～15.3使用用户另装的macFUSE，Apple虚拟机不支持这条内核路径；15.4～26.3只读用系统NTFS、读写用本应用的文件系统扩展，26.4起两种模式均用该扩展。
+当前是兼容预览。macOS 13 至 15.3 需要另装 macFUSE，Apple 虚拟机不支持这条内核路径。macOS 15.4 至 26.3 使用系统 NTFS 只读、本应用的 FSKit 扩展读写。macOS 26.4 及以上的手动只读挂载由前台请求系统磁盘仲裁。
 
-0.3.2（构建 12）已完成苹果芯片原生及 Rosetta 回归、样例界面检查与完整源码离线重建。Intel 实体机、反馈者原硬盘和本版完整读写流程仍待验证。
+0.3.5（构建 19）已在 macOS 26.6.2（25G83）苹果芯片虚拟机用最终公证包验证读写、只读、卸载与回切读写。Intel 实体机和反馈者原设备、原硬盘仍待验证。
 
 13／14 实体兼容链、Windows 互操作、掉电及长期压力仍待验证。与 Paragon 的同条件性能对比和大文件速度仍待实测。历史构建 10 的 macOS 15.4 镜像读写和构建 11 的实盘错误 69 均有对应记录。[技术版本说明](发布/版本说明.md) · [0.3.1 历史验收](发布/0.3.1可核验说明.md)
 
-[0.3.4 完整源码与核验附件](https://github.com/dososo/ntfs-writeflow/releases/tag/v0.3.4) · [GPL-2.0许可](LICENSE) · [第三方组件](第三方组件说明.md)
+[0.3.5 完整源码与核验附件](https://github.com/dososo/ntfs-writeflow/releases/tag/v0.3.5) · [GPL-2.0许可](LICENSE) · [第三方组件](第三方组件说明.md)
