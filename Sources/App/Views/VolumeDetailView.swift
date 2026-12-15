@@ -124,7 +124,7 @@ struct VolumeDetailView: View {
                     }.padding(12)
                 }
                 Grid(alignment: .leading, horizontalSpacing: 28, verticalSpacing: 16) {
-                    row("文件系统", volume.fileSystemName.isEmpty ? "未识别" : volume.fileSystemName)
+                    row("文件系统", volume.fileSystemDisplayName(current: current))
                     if volume.isNTFS {
                         row("挂载来源", current ? volume.mountOrigin.rawValue : "待刷新")
                     }
