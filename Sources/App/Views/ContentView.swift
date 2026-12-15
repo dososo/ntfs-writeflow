@@ -36,7 +36,7 @@ struct ContentView: View {
             .navigationSplitViewColumnWidth(min: 220, ideal: 255, max: 320)
         } detail: {
             VStack(spacing: 0) {
-                if let error = model.errorMessage {
+                if let error = model.errorMessage ?? model.mountHelperActionMessage {
                     message(error, symbol: "exclamationmark.triangle", color: .orange)
                 } else if let text = model.operationMessage {
                     if model.selectedVolume?.access == .writeNotReady {

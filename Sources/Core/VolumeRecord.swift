@@ -83,6 +83,8 @@ struct VolumeRecord: Identifiable, Equatable, Sendable {
     let isEjectable: Bool
     let isWholeDisk: Bool
     let isNTFS: Bool
+    let needsNTFSFormatProbe: Bool
+    private let ntfsConfirmedByProbe: Bool
     let writableVolume: Bool?
     let writableMedia: Bool?
     let totalBytes: Int64
@@ -96,7 +98,7 @@ struct VolumeRecord: Identifiable, Equatable, Sendable {
 
     init?(info: [String: Any], mediaRegistryID: UInt64? = nil, wholeMediaRegistryID: UInt64? = nil,
           mountedFileSystem: MountedFileSystem? = nil, writeReady: Bool? = nil,
-          writeReadinessRequired: Bool = StorageBackend.requiresWriteReadiness()) {
+          writeReadinessRequired: Bool = StorageBackend.requiresWriteReadiness(), ntfsFormatConfirmed: Bool = false) {
         guard let identifier = info["DeviceIdentifier"] as? String,
               Self.validDeviceID(identifier) else { return nil }
         id = identifier
@@ -111,10 +113,21 @@ struct VolumeRecord: Identifiable, Equatable, Sendable {
         isEjectable = info["Ejectable"] as? Bool ?? false
         isWholeDisk = info["WholeDisk"] as? Bool ?? false
         let declaredType = fileSystem.lowercased()
-        isNTFS = ["ntfs", "ufsd_ntfs", "blntfs"].contains(declaredType)
-            || fileSystemName.lowercased().contains("ntfs")
-            || (info["Content"] as? String) == "Windows_NTFS"
-            || (mountedFileSystem?.isWriteFlow == true && mountedFileSystem?.source == "/dev/\(identifier)")
+        let mount = Self.matchingMount(mountedFileSystem, deviceID: identifier, mountPoint: mountPoint)
+        let liveType = mount?.type.lowercased()
+        let ntfsTypes = ["ntfs", "ufsd_ntfs", "tuxera_ntfs", "blntfs"]
+        let hasNTFSMount = mount?.isWriteFlow == true || liveType.map(ntfsTypes.contains) == true
+        let declaredName = fileSystemName.lowercased()
+        // Windows_NTFS 表示分区类型。ExFAT 也可使用同一种 MBR 分区类型。
+        let isExFAT = liveType == "exfat" || declaredType == "exfat" || (declaredType.isEmpty && declaredName == "exfat")
+        let hasNTFSPartitionHint = (info["Content"] as? String) == "Windows_NTFS"
+        needsNTFSFormatProbe = isExFAT && hasNTFSPartitionHint && isInternal == false
+            && (info["WholeDisk"] as? Bool) == false && identifier != wholeDiskID
+            && mountPoint == nil && mountedFileSystem == nil
+        ntfsConfirmedByProbe = needsNTFSFormatProbe && ntfsFormatConfirmed
+        isNTFS = hasNTFSMount || ntfsConfirmedByProbe || (!isExFAT
+            && (ntfsTypes.contains(declaredType) || declaredName.contains("ntfs")
+                || hasNTFSPartitionHint))
         writableVolume = info["WritableVolume"] as? Bool ?? info["Writable"] as? Bool
         writableMedia = info["WritableMedia"] as? Bool
         totalBytes = (info["TotalSize"] as? NSNumber)?.int64Value
@@ -161,9 +174,12 @@ struct VolumeRecord: Identifiable, Equatable, Sendable {
     }
 
     var verifiedMount: MountedFileSystem? {
-        guard let mountPoint, let mountedFileSystem,
-              mountedFileSystem.source == "/dev/\(id)", mountedFileSystem.mountPoint == mountPoint else { return nil }
-        return mountedFileSystem
+        Self.matchingMount(mountedFileSystem, deviceID: id, mountPoint: mountPoint)
+    }
+
+    func fileSystemDisplayName(current: Bool) -> String {
+        if verifiedMount?.type == "blntfs" || ntfsConfirmedByProbe { return current ? "NTFS" : "待刷新" }
+        return fileSystemName.isEmpty ? "未识别" : fileSystemName
     }
 
     var isMountedByWriteFlow: Bool { verifiedMount?.isWriteFlow == true }
@@ -239,6 +255,13 @@ struct VolumeRecord: Identifiable, Equatable, Sendable {
     private static func nonempty(_ value: String?) -> String? {
         guard let value, !value.isEmpty else { return nil }
         return value
+    }
+
+    private static func matchingMount(_ mount: MountedFileSystem?, deviceID: String,
+                                      mountPoint: String?) -> MountedFileSystem? {
+        guard let mount, let mountPoint, mount.source == "/dev/\(deviceID)",
+              mount.mountPoint == mountPoint else { return nil }
+        return mount
     }
 }
 

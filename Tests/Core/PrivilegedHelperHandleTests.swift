@@ -23,6 +23,7 @@ private final class HandleReceiver: NSObject, PrivilegedMountProtocol, @unchecke
         }
     }
 
+    func confirmNTFSFormat(_ request: Data, withReply reply: @escaping @Sendable (Data?, String?) -> Void) { reply(nil, "测试不读取设备") }
     func mount(_ request: Data, withReply reply: @escaping @Sendable (Data?, String?) -> Void) { reply(nil, "测试不挂载") }
     func unmountSystemReadOnly(_ request: Data, handle: FileHandle, withReply reply: @escaping @Sendable (String?) -> Void) {
         DispatchQueue.global().async {

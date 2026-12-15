@@ -22,7 +22,12 @@ import ServiceManagement
 
     @Published var records: [VolumeRecord] = []
     @Published var selectedID: String? {
-        didSet { if oldValue != selectedID { operationMessage = nil } }
+        didSet {
+            if oldValue != selectedID {
+                operationMessage = nil
+                mountHelperActionMessage = nil
+            }
+        }
     }
     @Published var isRefreshing = false
     @Published var isOperating = false {
@@ -40,6 +45,8 @@ import ServiceManagement
     @Published var extensionDiagnostic = ExtensionDiagnostic.pending
     @Published var mountHelperState = MountHelperState.notQueried
     @Published private(set) var mountHelperConfigurationError: String?
+    @Published private(set) var mountHelperActionMessage: String?
+    private var lastMountHelperRegistration: String?
     var mountHelperEnabled: Bool { mountHelperState == .enabled }
     private let mountHelperRegistration: MountHelperRegistration
     @Published var showOtherVolumes = UserDefaults.standard.bool(forKey: "showOtherVolumes") {
@@ -148,7 +155,10 @@ import ServiceManagement
     func refreshMountHelperStatus() {
         let previous = mountHelperState
         mountHelperState = mountHelperRegistration.status()
-        if previous != mountHelperState { mountHelperConfigurationError = nil }
+        if previous != mountHelperState {
+            mountHelperConfigurationError = nil
+            mountHelperActionMessage = nil
+        }
         if previous == .enabled && !mountHelperEnabled { cancelAutomaticWork() }
         updateAutomaticApproval()
     }
@@ -156,15 +166,30 @@ import ServiceManagement
     func registerMountHelper() {
         guard !isBusy else { return }
         refreshMountHelperStatus()
-        guard mountHelperState == .notRegistered else { return }
+        guard mountHelperState.canRequestRegistration else { return }
+        let before = mountHelperState
         mountHelperConfigurationError = nil
-        var failure: String?
+        var failure: Error?
         do { try mountHelperRegistration.register() }
-        catch { failure = error.localizedDescription }
+        catch { failure = error }
         refreshMountHelperStatus()
         // 登记可以先发生，而系统批准尚未完成。直接跟随系统的最新状态。
-        if let failure, mountHelperState != .requiresApproval && !mountHelperEnabled {
-            mountHelperConfigurationError = "管理员挂载服务配置未完成。\(failure)"
+        let transition = "\(before.title) → \(mountHelperState.title)"
+        if mountHelperState == .requiresApproval || mountHelperEnabled {
+            lastMountHelperRegistration = "系统已确认登记（\(transition)）"
+        } else if failure is MountHelperRegistration.Failure {
+            mountHelperConfigurationError = "当前应用的挂载助手缺失、配置不完整或签名无效。请重新下载官方版本，替换「应用程序」中的副本后重试。"
+            lastMountHelperRegistration = "包内服务校验未通过，未提交系统登记（\(transition)）"
+        } else {
+            mountHelperConfigurationError = "系统尚未确认登记。请刷新授权与磁盘。若状态持续不变，请导出诊断。"
+            var detail = ""
+            if let failure = failure as NSError? {
+                let systemDomain = failure.domain == NSPOSIXErrorDomain || failure.domain == NSOSStatusErrorDomain
+                    || failure.domain == "SMAppServiceErrorDomain" || failure.domain == "BTMErrorDomain"
+                detail = systemDomain ? " · \(failure.domain) \(failure.code)" : " · 系统调用返回错误"
+                mountHelperConfigurationError = "系统尚未确认登记，并返回错误。请刷新授权与磁盘。若状态持续不变，请导出诊断。"
+            }
+            lastMountHelperRegistration = "登记未确认（\(transition)）\(detail)"
         }
     }
 
@@ -188,6 +213,7 @@ import ServiceManagement
     }
 
     func checkMountHelper(for action: ManualDiskAction, volume: VolumeRecord) -> Bool {
+        mountHelperActionMessage = nil
         switch action {
         case .mountReadOnly where !DiskService.mountNeedsHelper(readOnly: true): return true
         case .unmount where !Self.usesManagedUnmount(volume): return true
@@ -195,8 +221,10 @@ import ServiceManagement
         }
         refreshMountHelperStatus()
         guard mountHelperEnabled else {
+            selectedID = volume.id
             operationMessage = nil
             errorMessage = nil
+            mountHelperActionMessage = "\(action.rawValue)未执行。\(mountHelperState.title)，请按管理员挂载服务提示继续。"
             // 此处尚未交接磁盘操作，保留当前清单。批准后可重新选择操作。
             recordManualDiskResult(action, volume: volume, result: .blocked, diagnostic: .helperUnavailable(mountHelperState))
             return false
@@ -369,6 +397,7 @@ import ServiceManagement
         扩展状态：\(extensionDiagnostic.title)
         可手动尝试挂载：\(extensionDiagnostic.canAttemptManualMount ? "是" : "否")
         管理员服务：\(mountHelperState.title)
+        最近管理员服务配置：\(lastMountHelperRegistration ?? "本次运行尚未配置")
         可见文件系统卷数：\(records.filter(\.isVolume).count)
         NTFS 卷数：\(ntfsVolumes.count)
         无法读取的设备数：\(unreadableCount)
