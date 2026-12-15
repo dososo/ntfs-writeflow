@@ -74,6 +74,7 @@ struct PrivilegedEjectRequest: Codable, Sendable {
 }
 
 @objc protocol PrivilegedMountProtocol {
+    func confirmNTFSFormat(_ request: Data, withReply reply: @escaping @Sendable (Data?, String?) -> Void)
     func mountLegacy(_ request: Data, handle: FileHandle, withReply reply: @escaping @Sendable (Data?, String?) -> Void)
     func mount(_ request: Data, withReply reply: @escaping @Sendable (Data?, String?) -> Void)
     func unmountSystemReadOnly(_ request: Data, handle: FileHandle, withReply reply: @escaping @Sendable (String?) -> Void)

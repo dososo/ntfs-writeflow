@@ -220,14 +220,14 @@ enum NativeReadOnlyMount {
 }
 
 final class HelperMedia {
-    let volume: VolumeRecord
+    private(set) var volume: VolumeRecord
     private let session: DASession
     private let disk: DADisk
     private let wholeDisk: DADisk
     private let media: io_service_t
     private let wholeMedia: io_service_t
 
-    init(_ request: PrivilegedMountRequest) throws {
+    init(_ request: PrivilegedMountRequest, onlyConflictingFormat: Bool = false) throws {
         guard VolumeRecord.validDeviceID(request.deviceID), request.mediaRegistryID > 0,
               request.wholeMediaRegistryID > 0, request.mediaByteCount > 0 else {
             throw HelperFailure(message: "介质请求无效。")
@@ -240,7 +240,8 @@ final class HelperMedia {
         guard mounts.count <= 1 else { throw HelperFailure(message: "同一设备存在多个挂载，已停止操作。") }
         if let mounted = mounts.first { info["MountPoint"] = mounted.mountPoint }
         guard let volume = VolumeRecord(info: info, mountedFileSystem: mounts.first), volume.id == request.deviceID,
-              volume.isInternal == false, volume.isNTFS, volume.mediaByteCount == request.mediaByteCount,
+              volume.isInternal == false, volume.mediaByteCount == request.mediaByteCount,
+              onlyConflictingFormat ? volume.needsNTFSFormatProbe : (volume.isNTFS || volume.needsNTFSFormatProbe),
               let session = DASessionCreate(nil),
               let disk = DADiskCreateFromBSDName(nil, session, request.deviceID),
               let whole = DADiskCopyWholeDisk(disk) else {
@@ -253,6 +254,18 @@ final class HelperMedia {
         media = DADiskCopyIOMedia(disk)
         wholeMedia = DADiskCopyIOMedia(whole)
         try validate(request)
+        if volume.needsNTFSFormatProbe {
+            guard try MountedFileSystemReader.deviceMounts(request.deviceID).isEmpty,
+                  NTFSPartitionProbe.recognizes(deviceID: request.deviceID, media: media) == true,
+                  let confirmed = VolumeRecord(info: info, ntfsFormatConfirmed: true), confirmed.isNTFS else {
+                throw HelperFailure(message: "未从当前分区确认 NTFS 格式，请核对介质后重试。")
+            }
+            try validate(request)
+            guard try MountedFileSystemReader.deviceMounts(request.deviceID).isEmpty else {
+                throw HelperFailure(message: "介质挂载状态已变化，请刷新后重试。")
+            }
+            self.volume = confirmed
+        }
     }
 
     deinit {

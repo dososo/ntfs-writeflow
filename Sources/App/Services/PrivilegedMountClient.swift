@@ -91,6 +91,11 @@ enum PrivilegedMountClient {
         return try decode(PrivilegedMountResult.self, from: reply)
     }
 
+    static func confirmNTFSFormat(_ request: PrivilegedMountRequest) async throws {
+        let data = try JSONEncoder().encode(request)
+        _ = try await call(timeout: 5) { service, finish in service.confirmNTFSFormat(data, withReply: finish) }
+    }
+
     static func unmountSystemReadOnly(_ request: PrivilegedSystemReadOnlyUnmountRequest, handle: FileHandle) async throws {
         let data = try JSONEncoder().encode(request)
         _ = try await call { service, finish in

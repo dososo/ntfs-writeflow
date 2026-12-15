@@ -64,6 +64,16 @@ final class RetainedDiskBinding: @unchecked Sendable {
         }
     }
 
+    func probeNTFSFormat(_ expected: VolumeRecord) throws -> Bool? {
+        guard expected.needsNTFSFormatProbe else { return false }
+        try validateMediaIdentity(expected)
+        guard try MountedFileSystemReader.deviceMounts(expected.id).isEmpty else { return false }
+        let result = NTFSPartitionProbe.recognizes(deviceID: expected.id, media: media)
+        try validateMediaIdentity(expected)
+        guard try MountedFileSystemReader.deviceMounts(expected.id).isEmpty else { return false }
+        return result
+    }
+
     private static func description(_ disk: DADisk) -> [String: Any]? {
         DADiskCopyDescription(disk) as? [String: Any]
     }

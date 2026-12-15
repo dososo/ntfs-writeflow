@@ -329,6 +329,18 @@ private final class PrivilegedMountEndpoint: NSObject, PrivilegedMountProtocol, 
         self.engine = engine
     }
 
+    func confirmNTFSFormat(_ request: Data, withReply reply: @escaping @Sendable (Data?, String?) -> Void) {
+        engine.queue.async {
+            do {
+                guard request.count <= 4096 else { throw HelperFailure(message: "介质确认请求过大。") }
+                let media = try JSONDecoder().decode(PrivilegedMountRequest.self, from: request)
+                guard media.readOnly else { throw HelperFailure(message: "介质格式确认仅允许只读请求。") }
+                _ = try HelperMedia(media, onlyConflictingFormat: true)
+                reply(Data(), nil)
+            } catch { reply(nil, error.localizedDescription) }
+        }
+    }
+
     func mount(_ request: Data, withReply reply: @escaping @Sendable (Data?, String?) -> Void) {
         engine.queue.async {
             do { reply(try self.engine.mount(request, userID: self.userID), nil) }

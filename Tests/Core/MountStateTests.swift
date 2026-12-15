@@ -5,20 +5,33 @@ import Foundation
         let base: [String: Any] = [
             "DeviceIdentifier": "disk7s1", "ParentWholeDisk": "disk7", "VolumeUUID": "原卷标识",
             "FilesystemType": "ufsd_NTFS", "MountPoint": "/private/tmp/ntfs-writeflow-501/测试卷",
-            "Internal": false, "TotalSize": 1_000_000, "WritableMedia": true, "WritableVolume": true
+            "Internal": false, "WholeDisk": false, "TotalSize": 1_000_000, "WritableMedia": true, "WritableVolume": true
         ]
         let live = MountedFileSystem(type: "blntfs", source: "/dev/disk7s1",
             mountPoint: "/private/tmp/ntfs-writeflow-501/测试卷", identity: "11:22", ownerID: 501, isReadOnly: true)
         func record(_ changes: [String: Any] = [:], state: MountedFileSystem? = live,
-                    mediaID: UInt64? = 101) -> VolumeRecord {
+                    mediaID: UInt64? = 101, confirmed: Bool = false) -> VolumeRecord {
             VolumeRecord(info: base.merging(changes, uniquingKeysWith: { _, new in new }),
-                mediaRegistryID: mediaID, wholeMediaRegistryID: 100, mountedFileSystem: state, writeReadinessRequired: true)!
+                mediaRegistryID: mediaID, wholeMediaRegistryID: 100, mountedFileSystem: state,
+                writeReadinessRequired: true, ntfsFormatConfirmed: confirmed)!
         }
         let own = record()
         let exfatMetadata: [String: Any] = ["FilesystemType": "exfat", "FilesystemName": "ExFAT", "Content": "Windows_NTFS"]
         let exfat = record(exfatMetadata.merging(["MountPoint": "", "Ejectable": true], uniquingKeysWith: { _, new in new }), state: nil)
         check(!exfat.isNTFS && !exfat.canOfferMount && !exfat.canOfferEject,
               "真实 ExFAT 的 MBR 类型不能当作可操作的 NTFS 卷")
+        let unmountedConflict = exfatMetadata.merging(["MountPoint": ""], uniquingKeysWith: { _, new in new })
+        check(exfat.needsNTFSFormatProbe, "未挂载且系统类型冲突时允许只读核实")
+        let recovered = record(unmountedConflict, state: nil, confirmed: true)
+        check(recovered.canOfferMount && recovered.fileSystemDisplayName(current: true) == "NTFS",
+              "只读卸载后实测为 NTFS 的同一分区可按 NTFS 重挂")
+        check(recovered.fileSystemDisplayName(current: false) == "待刷新", "陈旧的确认结果不按当前类型显示")
+        for invalid: [String: Any] in [["Internal": true], ["WholeDisk": true], ["WholeDisk": NSNull()],
+                                     ["ParentWholeDisk": "disk7s1"], ["Content": "Apple_HFS"],
+                                     ["MountPoint": "/Volumes/已挂载"]] {
+            let volume = record(unmountedConflict.merging(invalid, uniquingKeysWith: { _, new in new }), state: nil, confirmed: true)
+            check(!volume.needsNTFSFormatProbe && !volume.canOfferMount, "脱离外置未挂载的冲突分区不采用确认结果")
+        }
         check(!record(["MountPoint": "", "FilesystemType": "", "FilesystemName": "ExFAT",
                        "Content": "Windows_NTFS"], state: nil).canOfferMount,
               "系统只明确给出 ExFAT 名称时仍不能把分区标签当成 NTFS")
@@ -106,7 +119,7 @@ import Foundation
             let volume = record(["MountPoint": managedPath], state: managed)
             check(volume.mountOrigin == .writeFlow && volume.canOfferUnmount, "受管的 \(type) 正确归属和保留正常卸载")
         }
-        print("通过：23 项挂载状态与操作保护、14 项挂载来源和 9 项 NTFS／ExFAT 识别检查。未执行挂载或卸载。")
+        print("通过：23 项挂载状态与操作保护、14 项挂载来源和 18 项 NTFS／ExFAT 识别检查。未执行挂载或卸载。")
     }
 
     private static func check(_ value: @autoclosure () -> Bool, _ name: String) {

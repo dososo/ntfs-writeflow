@@ -72,7 +72,7 @@ actor DiskService {
         var unreadable = 0
         for identifier in identifiers where VolumeRecord.validDeviceID(identifier) {
             do {
-                if let volume = try rawRecord(identifier) { records.append(volume) }
+                if let volume = try await recordWithProbedFormat(identifier) { records.append(volume) }
                 else { unreadable += 1 }
             } catch { unreadable += 1 }
         }
@@ -88,7 +88,7 @@ actor DiskService {
     }
 
     func record(_ identifier: String) async throws -> VolumeRecord? {
-        guard let volume = try rawRecord(identifier) else { return nil }
+        guard let volume = try await recordWithProbedFormat(identifier) else { return nil }
         guard volume.needsWriteReadiness else { return volume }
         let refreshed = await Self.recheckingWriteReadiness([volume], userID: geteuid(),
             query: { try await PrivilegedMountClient.mountedVolumes(expectedCount: 1) },
@@ -144,7 +144,21 @@ actor DiskService {
         return observed
     }
 
-    private func rawRecord(_ identifier: String) throws -> VolumeRecord? {
+    private func recordWithProbedFormat(_ identifier: String) async throws -> VolumeRecord? {
+        guard let volume = try rawRecord(identifier) else { return nil }
+        guard volume.needsNTFSFormatProbe, let mediaID = volume.mediaRegistryID,
+              let wholeMediaID = volume.wholeMediaRegistryID, let binding = bindings[mediaID] else { return volume }
+        if let recognized = try binding.probeNTFSFormat(volume) {
+            return recognized ? try rawRecord(identifier, formatProofFor: volume) : volume
+        }
+        guard PrivilegedMountClient.authorizationState == .enabled else { return volume }
+        let request = PrivilegedMountRequest(deviceID: identifier, mediaRegistryID: mediaID,
+            wholeMediaRegistryID: wholeMediaID, mediaByteCount: volume.mediaByteCount, readOnly: true)
+        let confirmed = (try? await PrivilegedMountClient.confirmNTFSFormat(request)) != nil
+        return try rawRecord(identifier, formatProofFor: confirmed ? volume : nil)
+    }
+
+    private func rawRecord(_ identifier: String, formatProofFor previous: VolumeRecord? = nil) throws -> VolumeRecord? {
         guard VolumeRecord.validDeviceID(identifier) else {
             throw DiskOperationError(message: "设备标识无效。")
         }
@@ -159,13 +173,18 @@ actor DiskService {
                 info["WritableVolume"] = !actual.isReadOnly
             }
         }
-        guard let record = VolumeRecord(info: info), let session,
+        guard let record = VolumeRecord(info: info, mountedFileSystem: mounted), let session,
               let binding = RetainedDiskBinding(session: session, expected: record) else {
             return VolumeRecord(info: info, mountedFileSystem: mounted)
         }
         bindings[binding.mediaRegistryID] = binding
+        guard let current = VolumeRecord(info: info, mediaRegistryID: binding.mediaRegistryID,
+            wholeMediaRegistryID: binding.wholeMediaRegistryID, mountedFileSystem: mounted) else { return nil }
+        guard let previous, current.needsNTFSFormatProbe, previous.volumeUUID == current.volumeUUID,
+              previous.matchesMediaIdentity(of: current),
+              try MountedFileSystemReader.deviceMounts(identifier).isEmpty else { return current }
         return VolumeRecord(info: info, mediaRegistryID: binding.mediaRegistryID,
-                            wholeMediaRegistryID: binding.wholeMediaRegistryID, mountedFileSystem: mounted)
+            wholeMediaRegistryID: binding.wholeMediaRegistryID, ntfsFormatConfirmed: true)
     }
 
     @discardableResult
@@ -274,9 +293,9 @@ actor DiskService {
         }
     }
 
-    private func unmountedVolumeForSwitch(_ deviceID: String) throws -> VolumeRecord? {
+    private func unmountedVolumeForSwitch(_ deviceID: String) async throws -> VolumeRecord? {
         guard try MountedFileSystemReader.deviceMounts(deviceID).isEmpty else { return nil }
-        return try rawRecord(deviceID)
+        return try await recordWithProbedFormat(deviceID)
     }
 
     private func unmountSystemReadOnly(_ expected: VolumeRecord) async throws {

@@ -83,6 +83,8 @@ struct VolumeRecord: Identifiable, Equatable, Sendable {
     let isEjectable: Bool
     let isWholeDisk: Bool
     let isNTFS: Bool
+    let needsNTFSFormatProbe: Bool
+    private let ntfsConfirmedByProbe: Bool
     let writableVolume: Bool?
     let writableMedia: Bool?
     let totalBytes: Int64
@@ -96,7 +98,7 @@ struct VolumeRecord: Identifiable, Equatable, Sendable {
 
     init?(info: [String: Any], mediaRegistryID: UInt64? = nil, wholeMediaRegistryID: UInt64? = nil,
           mountedFileSystem: MountedFileSystem? = nil, writeReady: Bool? = nil,
-          writeReadinessRequired: Bool = StorageBackend.requiresWriteReadiness()) {
+          writeReadinessRequired: Bool = StorageBackend.requiresWriteReadiness(), ntfsFormatConfirmed: Bool = false) {
         guard let identifier = info["DeviceIdentifier"] as? String,
               Self.validDeviceID(identifier) else { return nil }
         id = identifier
@@ -118,9 +120,14 @@ struct VolumeRecord: Identifiable, Equatable, Sendable {
         let declaredName = fileSystemName.lowercased()
         // Windows_NTFS 表示分区类型。ExFAT 也可使用同一种 MBR 分区类型。
         let isExFAT = liveType == "exfat" || declaredType == "exfat" || (declaredType.isEmpty && declaredName == "exfat")
-        isNTFS = hasNTFSMount || (!isExFAT
+        let hasNTFSPartitionHint = (info["Content"] as? String) == "Windows_NTFS"
+        needsNTFSFormatProbe = isExFAT && hasNTFSPartitionHint && isInternal == false
+            && (info["WholeDisk"] as? Bool) == false && identifier != wholeDiskID
+            && mountPoint == nil && mountedFileSystem == nil
+        ntfsConfirmedByProbe = needsNTFSFormatProbe && ntfsFormatConfirmed
+        isNTFS = hasNTFSMount || ntfsConfirmedByProbe || (!isExFAT
             && (ntfsTypes.contains(declaredType) || declaredName.contains("ntfs")
-                || (info["Content"] as? String) == "Windows_NTFS"))
+                || hasNTFSPartitionHint))
         writableVolume = info["WritableVolume"] as? Bool ?? info["Writable"] as? Bool
         writableMedia = info["WritableMedia"] as? Bool
         totalBytes = (info["TotalSize"] as? NSNumber)?.int64Value
@@ -171,7 +178,7 @@ struct VolumeRecord: Identifiable, Equatable, Sendable {
     }
 
     func fileSystemDisplayName(current: Bool) -> String {
-        if verifiedMount?.type == "blntfs" { return current ? "NTFS" : "待刷新" }
+        if verifiedMount?.type == "blntfs" || ntfsConfirmedByProbe { return current ? "NTFS" : "待刷新" }
         return fileSystemName.isEmpty ? "未识别" : fileSystemName
     }
 
