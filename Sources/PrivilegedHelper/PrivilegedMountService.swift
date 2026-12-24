@@ -6,6 +6,7 @@ final class PrivilegedMountEngine: @unchecked Sendable {
     let queue = DispatchQueue(label: "com.blteam.ntfsworkbench.mount-helper.operations")
 
     private var legacyProcesses: [String: LegacyMountProcess] = [:]
+    private var pendingPreparations: [String: HelperTicket] = [:]
 
     func mount(_ data: Data, userID: UInt32) throws -> Data {
         guard StorageBackend.current == .fsKit else {
@@ -56,12 +57,10 @@ final class PrivilegedMountEngine: @unchecked Sendable {
             guard mounted.isReadOnly == request.readOnly else {
                 throw HelperFailure(message: "实际访问模式与请求不符，未报告挂载成功；可刷新后正常卸载此卷。")
             }
-            var writeReady: Bool?
             if needsWriteProof {
-                try verifyWriteReadiness(ticket, namespace: namespace, mounted: mounted, preparing: true)
-                writeReady = true
+                return try JSONEncoder().encode(localWriteReadiness(ticket, mounted: mounted, preparing: true))
             }
-            return try JSONEncoder().encode(result(ticket, path: path, mounted: mounted, writeReady: writeReady))
+            return try JSONEncoder().encode(result(ticket, path: path, mounted: mounted))
         } catch {
             // 系统命令失败也可能已产生挂载；此时保留凭据供同一用户查询和正常卸载。
             let preserve = usesBoundedCommand && FSKitMountBridge.mustPreserveTicket(commandSucceeded: bridgeCommandSucceeded, error: error)
@@ -129,6 +128,7 @@ final class PrivilegedMountEngine: @unchecked Sendable {
         guard MountedFileSystemReader.read(path: path)?.identity != before.identity else {
             throw HelperFailure(message: "系统仍报告原挂载实例，未确认卸载完成。")
         }
+        pendingPreparations.removeValue(forKey: token)
         var closeLease: FileHandle?
         defer { try? closeLease?.close() }
         if before.type == "macfuse" {
@@ -172,15 +172,13 @@ final class PrivilegedMountEngine: @unchecked Sendable {
                 ticket.fileSystemIdentity = mounted.identity
                 try namespace.save(ticket)
             }
-            var writeReady: Bool?
+            var value = result(ticket, path: path, mounted: mounted)
             if mounted.type == "blntfs", FSKitWriteReadiness.requires(backend: ticket.backend ?? .fsKit, readOnly: ticket.request.readOnly) {
                 // 恢复查询只读状态，不触发RO→RW；未知/失败不能被内核RW覆盖。
-                do {
-                    try verifyWriteReadiness(ticket, namespace: namespace, mounted: mounted, preparing: false)
-                    writeReady = true
-                } catch { writeReady = false }
+                do { value = try localWriteReadiness(ticket, mounted: mounted, preparing: false) }
+                catch { value.writeReady = false }
             }
-            values.append(result(ticket, path: path, mounted: mounted, writeReady: writeReady))
+            values.append(value)
         }
         return try JSONEncoder().encode(values)
     }
@@ -294,11 +292,49 @@ final class PrivilegedMountEngine: @unchecked Sendable {
         }
     }
 
-    private func verifyWriteReadiness(_ ticket: HelperTicket, namespace: HelperNamespace,
-                                      mounted: MountedFileSystem, preparing: Bool) throws {
-        let descriptor = open(mounted.mountPoint, O_EVTONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard descriptor >= 0 else { throw HelperFailure(message: "无法持有内部写入检查的原挂载根句柄。") }
+    func localWriteReadiness(_ ticket: HelperTicket, mounted: MountedFileSystem, preparing: Bool,
+                             openRoot: (String, Int32) -> Int32 = { open($0, $1) }) throws -> PrivilegedMountResult {
+        let descriptor = openRoot(mounted.mountPoint, O_EVTONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            // 尚未执行探针。只有此处允许前台提供句柄，超时或回执失败不能重试准备。
+            let failure = errno
+            if preparing { pendingPreparations[ticket.token] = ticket }
+            var pending = result(ticket, path: mounted.mountPoint, mounted: mounted, writeReady: false)
+            pending.rootOpenError = failure
+            return pending
+        }
         defer { close(descriptor) }
+        return try verifyWriteReadiness(ticket, mounted: mounted, descriptor: descriptor, preparing: preparing)
+    }
+
+    // 授权仅在本次服务进程有效。被动查询不能产生准备授权，探针超时也不归还。
+    func consumePendingPreparation(_ ticket: HelperTicket) throws {
+        guard let pending = pendingPreparations[ticket.token] else {
+            throw HelperFailure(message: "本次挂载没有待完成的写入准备，请正常卸载后重试。")
+        }
+        try HelperNamespace.UnmountLease.verifyTicket(ticket, expected: pending)
+        pendingPreparations.removeValue(forKey: ticket.token)
+    }
+
+    func checkWriteReadiness(_ token: String, handle: FileHandle, preparing: Bool, userID: UInt32) throws -> Data {
+        let descriptor = handle.fileDescriptor
+        guard fcntl(descriptor, F_SETFD, FD_CLOEXEC) == 0 else {
+            throw HelperFailure(message: "无法保护前台传入的写入检查句柄。")
+        }
+        let namespace = try HelperNamespace(userID: userID)
+        let ticket = try namespace.load(token)
+        guard ticket.backend == .fsKit, ticket.fileSystemIdentity?.isEmpty == false,
+              FSKitWriteReadiness.requires(backend: .fsKit, readOnly: ticket.request.readOnly) else {
+            throw HelperFailure(message: "原凭据不适用 FSKit 写入检查。")
+        }
+        let mounted = try verifiedMount(ticket, namespace: namespace)
+        guard !mounted.isReadOnly else { throw HelperFailure(message: "实际挂载仍为只读，已停止写入检查。") }
+        if preparing { try consumePendingPreparation(ticket) }
+        return try JSONEncoder().encode(verifyWriteReadiness(ticket, mounted: mounted, descriptor: descriptor, preparing: preparing))
+    }
+
+    private func verifyWriteReadiness(_ ticket: HelperTicket, mounted: MountedFileSystem,
+                                      descriptor: Int32, preparing: Bool) throws -> PrivilegedMountResult {
         try Self.validateUnmountDescriptor(descriptor, expected: mounted)
         let executable = try LegacyRuntime.mountHelperCachePath(userID: ticket.userID, token: ticket.token)
         let arguments = try FSKitWriteProbe.arguments(userID: ticket.userID, token: ticket.token, preparing: preparing)
@@ -310,6 +346,7 @@ final class PrivilegedMountEngine: @unchecked Sendable {
         guard MountedFileSystemReader.read(path: mounted.mountPoint) == mounted else {
             throw HelperFailure(message: "内部写入检查后挂载实例已变化。")
         }
+        return result(ticket, path: mounted.mountPoint, mounted: mounted, writeReady: true)
     }
 
     private func result(_ ticket: HelperTicket, path: String, mounted: MountedFileSystem,
@@ -344,6 +381,15 @@ private final class PrivilegedMountEndpoint: NSObject, PrivilegedMountProtocol, 
     func mount(_ request: Data, withReply reply: @escaping @Sendable (Data?, String?) -> Void) {
         engine.queue.async {
             do { reply(try self.engine.mount(request, userID: self.userID), nil) }
+            catch { reply(nil, error.localizedDescription) }
+        }
+    }
+
+    func checkWriteReadiness(_ token: String, handle: FileHandle, preparing: Bool,
+                             withReply reply: @escaping @Sendable (Data?, String?) -> Void) {
+        engine.queue.async {
+            defer { try? handle.close() }
+            do { reply(try self.engine.checkWriteReadiness(token, handle: handle, preparing: preparing, userID: self.userID), nil) }
             catch { reply(nil, error.localizedDescription) }
         }
     }

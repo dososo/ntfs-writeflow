@@ -84,7 +84,7 @@ struct VolumeRecord: Identifiable, Equatable, Sendable {
     let isWholeDisk: Bool
     let isNTFS: Bool
     let needsNTFSFormatProbe: Bool
-    private let ntfsConfirmedByProbe: Bool
+    private let ntfsConfirmed: Bool
     let writableVolume: Bool?
     let writableMedia: Bool?
     let totalBytes: Int64
@@ -124,8 +124,8 @@ struct VolumeRecord: Identifiable, Equatable, Sendable {
         needsNTFSFormatProbe = isExFAT && hasNTFSPartitionHint && isInternal == false
             && (info["WholeDisk"] as? Bool) == false && identifier != wholeDiskID
             && mountPoint == nil && mountedFileSystem == nil
-        ntfsConfirmedByProbe = needsNTFSFormatProbe && ntfsFormatConfirmed
-        isNTFS = hasNTFSMount || ntfsConfirmedByProbe || (!isExFAT
+        ntfsConfirmed = hasNTFSMount || (needsNTFSFormatProbe && ntfsFormatConfirmed)
+        isNTFS = ntfsConfirmed || (!isExFAT
             && (ntfsTypes.contains(declaredType) || declaredName.contains("ntfs")
                 || hasNTFSPartitionHint))
         writableVolume = info["WritableVolume"] as? Bool ?? info["Writable"] as? Bool
@@ -147,9 +147,10 @@ struct VolumeRecord: Identifiable, Equatable, Sendable {
 
     var access: VolumeAccess {
         guard mountPoint != nil else { return .unmounted }
-        if let mountedFileSystem {
+        if mountedFileSystem != nil {
+            guard let mount = verifiedMount else { return .unknown }
             if needsWriteReadiness && writeReady != true { return .writeNotReady }
-            return mountedFileSystem.isReadOnly ? .readOnly : .readWrite
+            return mount.isReadOnly ? .readOnly : .readWrite
         }
         if isNTFS && writeReadinessRequired { return .unknown }
         if writableVolume == false || writableMedia == false { return .readOnly }
@@ -178,7 +179,8 @@ struct VolumeRecord: Identifiable, Equatable, Sendable {
     }
 
     func fileSystemDisplayName(current: Bool) -> String {
-        if verifiedMount?.type == "blntfs" || ntfsConfirmedByProbe { return current ? "NTFS" : "待刷新" }
+        if ntfsConfirmed { return current ? "NTFS" : "待刷新" }
+        if verifiedMount?.type.lowercased() == "exfat" { return current ? "ExFAT" : "待刷新" }
         return fileSystemName.isEmpty ? "未识别" : fileSystemName
     }
 

@@ -41,17 +41,32 @@ import Foundation
               "同设备同挂载点的 blntfs 覆盖错误的 ExFAT 元数据")
         check(misreportedNTFS.fileSystemDisplayName(current: false) == "待刷新",
               "旧清单中的挂载类型不能作为当前文件系统显示")
+        let ordinaryPath = "/Volumes/测试卷"
+        for type in ["ntfs", "ufsd_NTFS", "tuxera_ntfs"] {
+            let mount = MountedFileSystem(type: type, source: live.source, mountPoint: ordinaryPath,
+                identity: live.identity, ownerID: 501, isReadOnly: true)
+            let volume = record(exfatMetadata.merging(["MountPoint": ordinaryPath], uniquingKeysWith: { _, new in new }), state: mount)
+            check(volume.fileSystemDisplayName(current: true) == "NTFS" && volume.access == .readOnly,
+                  "实挂 \(type) 优先于陈旧的 ExFAT 名称，仍按内核报告只读")
+            check(volume.fileSystemDisplayName(current: false) == "待刷新", "过期的 \(type) 不作当前格式")
+            check(volume.canSwitchSystemReadOnlyToReadWrite(userID: 501) == (type == "ntfs"),
+                  "只有系统原生只读实例可直接切换")
+        }
         for (mountSource, path) in [("/dev/disk8s1", live.mountPoint), (live.source, "/Volumes/别的卷")] {
             let mismatch = MountedFileSystem(type: "blntfs", source: mountSource, mountPoint: path,
                 identity: live.identity, ownerID: 501, isReadOnly: true)
             let volume = record(exfatMetadata, state: mismatch)
             check(!volume.isNTFS && !volume.canOfferUnmount
                 && volume.fileSystemDisplayName(current: true) == "ExFAT", "错来源或错挂载点不能覆盖系统元数据")
+            check(volume.access == .unknown, "错来源或错挂载点不能报告只读")
         }
         let actualExFAT = MountedFileSystem(type: "exfat", source: live.source, mountPoint: live.mountPoint,
             identity: live.identity, ownerID: 501, isReadOnly: true)
         check(!record(["FilesystemType": "ntfs", "Content": "Windows_NTFS"], state: actualExFAT).isNTFS,
               "已核实的 ExFAT 不按陈旧的 NTFS 元数据分类")
+        let exfatMount = record(["FilesystemType": "ntfs", "FilesystemName": "NTFS"], state: actualExFAT)
+        check(exfatMount.fileSystemDisplayName(current: true) == "ExFAT"
+            && exfatMount.fileSystemDisplayName(current: false) == "待刷新", "实挂 ExFAT 不显示为 NTFS")
         check(record(["MountPoint": "", "FilesystemType": "", "Content": "Windows_NTFS"], state: nil).canOfferMount,
               "类型未报时保留既有的分区标签回退路径")
         check(own.isMountedByWriteFlow, "媒体类型报告为 Paragon 时仍从内核识别实际 blntfs")
@@ -72,6 +87,10 @@ import Foundation
         let wrongSource = MountedFileSystem(type: "blntfs", source: "/dev/disk8s1",
             mountPoint: live.mountPoint, identity: live.identity, ownerID: 501, isReadOnly: false)
         check(!record(state: wrongSource).canOfferUnmount, "不同来源设备拒绝卸载")
+        check(record(state: wrongSource).access == .unknown, "不同来源设备不显示本卷写入未就绪")
+        let wrongWritable = MountedFileSystem(type: "exfat", source: wrongSource.source,
+            mountPoint: live.mountPoint, identity: live.identity, ownerID: 501, isReadOnly: false)
+        check(record(exfatMetadata, state: wrongWritable).access == .unknown, "拒绝借用另一设备的可写状态")
         let wrongPath = MountedFileSystem(type: "blntfs", source: live.source,
             mountPoint: "/", identity: live.identity, ownerID: 501, isReadOnly: false)
         check(!record(state: wrongPath).canOfferUnmount, "父目录statfs不能冒充挂载根目录")
@@ -90,7 +109,6 @@ import Foundation
         check(!beforeMount.matchesMediaIdentity(of: record(["IOKitSize": 2_000_000])), "实际介质容量变化仍拒绝")
         check(record(["MountPoint": "", "VolumeUUID": ""], state: nil).canOfferMount, "无卷UUID但有稳定介质对象可进入挂载前校验")
         check(!record(["MountPoint": "", "TotalSize": 0], state: nil).canOfferMount, "无法确认介质容量时不挂载")
-        let ordinaryPath = "/Volumes/测试卷"
         func externalMount(_ type: String = "ntfs", source: String = live.source,
                            path: String = ordinaryPath, owner: UInt32 = 0, readOnly: Bool = true) -> VolumeRecord {
             let state = MountedFileSystem(type: type, source: source, mountPoint: path,
@@ -118,8 +136,9 @@ import Foundation
                 identity: live.identity, ownerID: 0, isReadOnly: type == "ntfs")
             let volume = record(["MountPoint": managedPath], state: managed)
             check(volume.mountOrigin == .writeFlow && volume.canOfferUnmount, "受管的 \(type) 正确归属和保留正常卸载")
+            check(volume.fileSystemDisplayName(current: true) == "NTFS", "受管的 \(type) 显示 NTFS")
         }
-        print("通过：23 项挂载状态与操作保护、14 项挂载来源和 18 项 NTFS／ExFAT 识别检查。未执行挂载或卸载。")
+        print("通过挂载状态、操作保护、挂载来源和 NTFS／ExFAT 识别检查。未执行挂载或卸载。")
     }
 
     private static func check(_ value: @autoclosure () -> Bool, _ name: String) {

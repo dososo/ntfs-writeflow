@@ -10,6 +10,7 @@ struct DiskSnapshot: Sendable {
 struct DiskOperationError: LocalizedError {
     enum Diagnostic: Sendable {
         case mountConditions, mediaWriteUnconfirmed, writeNotReady, mountVerification
+        case writeRootOpen(Int32, Int32)
         case systemExit(Int32), systemSignal(Int32)
         case helperUnavailable(MountHelperState)
         case helperConnection, helperInterrupted, helperCall, helperTimeout, helperRejected, helperInvalidReply
@@ -19,6 +20,7 @@ struct DiskOperationError: LocalizedError {
             case .mountConditions: "卷身份或挂载状态不满足条件"
             case .mediaWriteUnconfirmed: "介质尚未确认可写"
             case .writeNotReady: "扩展写入未就绪"
+            case .writeRootOpen(let service, let app): "卷根目录打开失败（服务 \(service)，应用 \(app)）"
             case .mountVerification: "挂载结果核验未通过"
             case .systemExit(let code): "系统命令退出码 \(code)"
             case .systemSignal(let signal): "系统命令由信号 \(signal) 终止"
@@ -34,7 +36,7 @@ struct DiskOperationError: LocalizedError {
 
         var needsStateVerification: Bool {
             switch self {
-            case .writeNotReady, .mountVerification, .helperUnavailable, .helperConnection, .helperInterrupted,
+            case .writeNotReady, .writeRootOpen, .mountVerification, .helperUnavailable, .helperConnection, .helperInterrupted,
                  .helperCall, .helperTimeout, .helperInvalidReply: true
             default: false
             }
@@ -99,22 +101,32 @@ actor DiskService {
         return refreshed.records.first
     }
 
+    typealias WriteCheck = @Sendable (PrivilegedMountResult, MountedFileSystem, Bool) async throws -> PrivilegedMountResult
+
     // snapshot与record共用；异步等待后的实例必须重新读取。
     nonisolated static func recheckingWriteReadiness(_ records: [VolumeRecord], userID: UInt32,
         query: @Sendable () async throws -> [PrivilegedMountResult],
-        reload: @Sendable (String) async throws -> VolumeRecord?) async -> DiskSnapshot {
+        reload: @Sendable (String) async throws -> VolumeRecord?,
+        check: WriteCheck = PrivilegedMountClient.checkWriteReadiness) async -> DiskSnapshot {
         guard records.contains(where: \.needsWriteReadiness) else { return DiskSnapshot(records: records, unreadableCount: 0) }
         let readiness = (try? await query()) ?? []
         var current: [VolumeRecord] = []
         var unreadable = 0
         for previous in records {
             guard previous.needsWriteReadiness else { current.append(previous); continue }
+            var results = readiness
+            if let pending = matchingWriteResult(readiness, volume: previous, userID: userID), pending.rootOpenError != nil {
+                // 仅查询原实例。单卷失败不影响其他卷，等待后仍须重新读取。
+                let status = try? await checkWithClientHandle(pending, volume: previous, userID: userID,
+                    preparing: false, check: check)
+                results = status.map { [$0] } ?? []
+            }
             do {
                 guard let fresh = try await reload(previous.id), fresh.id == previous.id else {
                     unreadable += 1
                     continue
                 }
-                let proof = previous.matchesMediaIdentity(of: fresh) ? readiness : []
+                let proof = previous.matchesMediaIdentity(of: fresh) ? results : []
                 current.append(Self.applyingWriteReadiness(proof, to: fresh, userID: userID))
             } catch { unreadable += 1 }
         }
@@ -125,23 +137,41 @@ actor DiskService {
     nonisolated static func applyingWriteReadiness(_ results: [PrivilegedMountResult], to volume: VolumeRecord,
                                                   userID: UInt32) -> VolumeRecord {
         var observed = volume
-        observed.writeReady = nil
+        let result = matchingWriteResult(results, volume: volume, userID: userID)
+        observed.writeReady = result?.rootOpenError == nil ? result?.writeReady : false
+        return observed
+    }
+
+    private nonisolated static func matchingWriteResult(_ results: [PrivilegedMountResult], volume: VolumeRecord,
+                                                        userID: UInt32) -> PrivilegedMountResult? {
         guard volume.needsWriteReadiness, volume.isMountedByWriteFlow, let mounted = volume.mountedFileSystem,
               mounted.ownerID == 0,
               let mediaID = volume.mediaRegistryID, mediaID > 0,
               let wholeID = volume.wholeMediaRegistryID, wholeID > 0,
               let token = PrivilegedMountConfiguration.token(mountPoint: mounted.mountPoint, userID: userID),
-              !mounted.identity.isEmpty, mounted.source == "/dev/\(volume.id)" else { return observed }
+              !mounted.identity.isEmpty, mounted.source == "/dev/\(volume.id)" else { return nil }
         let related = results.filter { $0.deviceID == volume.id || $0.fileSystemIdentity == mounted.identity || $0.mountPoint == mounted.mountPoint }
-        guard related.count == 1 else { return observed }
+        guard related.count == 1 else { return nil }
         let matching = related.filter {
             $0.backend == .fsKit && !$0.readOnly && $0.token == token && $0.deviceID == volume.id
                 && $0.mediaRegistryID == mediaID && $0.wholeMediaRegistryID == wholeID
                 && $0.mountPoint == mounted.mountPoint && $0.fileSystemIdentity == mounted.identity
         }
-        guard matching.count == 1 else { return observed }
-        observed.writeReady = matching[0].writeReady
-        return observed
+        guard matching.count == 1 else { return nil }
+        return matching[0]
+    }
+
+    nonisolated static func checkWithClientHandle(_ pending: PrivilegedMountResult, volume: VolumeRecord, userID: UInt32,
+        preparing: Bool, check: WriteCheck = PrivilegedMountClient.checkWriteReadiness) async throws -> PrivilegedMountResult {
+        let failure = DiskOperationError(message: "未确认原卷及写入准备结果，请刷新检查或正常卸载。", diagnostic: .writeNotReady)
+        guard let code = pending.rootOpenError, code > 0, pending.writeReady == false,
+              volume.isInternal == false, volume.writableMedia == true, let mount = volume.verifiedMount,
+              matchingWriteResult([pending], volume: volume, userID: userID) != nil else { throw failure }
+        try Task.checkCancellation()
+        let result = try await check(pending, mount, preparing)
+        guard result.rootOpenError == nil, result.writeReady == true,
+              matchingWriteResult([result], volume: volume, userID: userID) != nil else { throw failure }
+        return result
     }
 
     private func recordWithProbedFormat(_ identifier: String) async throws -> VolumeRecord? {
@@ -164,7 +194,7 @@ actor DiskService {
         }
         var info = try dictionary(run(["info", "-plist", identifier]))
         var mounted = (info["MountPoint"] as? String).flatMap { MountedFileSystemReader.read(path: $0) }
-        if mounted == nil {
+        if mounted?.source != "/dev/\(identifier)" {
             let kernel = try MountedFileSystemReader.deviceMounts(identifier)
             guard kernel.count <= 1 else { throw DiskOperationError(message: "同一设备存在多个系统挂载，已停止操作。") }
             if let actual = kernel.first {
@@ -219,7 +249,7 @@ actor DiskService {
         if Self.mountNeedsHelper(readOnly: readOnly) {
             let request = PrivilegedMountRequest(deviceID: expected.id, mediaRegistryID: mediaID,
                 wholeMediaRegistryID: wholeMediaID, mediaByteCount: expected.mediaByteCount, readOnly: readOnly)
-            let result: PrivilegedMountResult
+            var result: PrivilegedMountResult
             if StorageBackend.current == .macFUSE {
                 try PrivilegedMountClient.requireEnabled()
                 let handle = try await AuthorizedDeviceHandle.openVolume(deviceID: expected.id, readOnly: readOnly)
@@ -228,6 +258,13 @@ actor DiskService {
                 result = try await PrivilegedMountClient.mountLegacy(request, handle: handle)
             } else {
                 result = try await PrivilegedMountClient.mount(request)
+                if needsWriteProof, result.rootOpenError != nil {
+                    guard let observed = try rawRecord(expected.id), expected.matchesMediaIdentity(of: observed) else {
+                        throw DiskOperationError(message: "挂载后介质已变化，已停止写入准备。", diagnostic: .mountVerification)
+                    }
+                    try binding.validateMediaIdentity(expected)
+                    result = try await Self.checkWithClientHandle(result, volume: observed, userID: geteuid(), preparing: true)
+                }
             }
             guard !needsWriteProof || result.writeReady == true else {
                 throw DiskOperationError(message: "系统已挂载，但扩展内部写入未就绪；请刷新核验或正常卸载。", diagnostic: .writeNotReady)

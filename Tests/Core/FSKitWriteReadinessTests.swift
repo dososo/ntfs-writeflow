@@ -82,7 +82,7 @@ import Foundation
             check(DiskService.applyingWriteReadiness([changed], to: fresh(), userID: 501).access == .writeNotReady, "设备/路径/后端错配不能变绿")
         }
         let badSource = MountedFileSystem(type:"blntfs",source:"/dev/disk100s1",mountPoint:path,identity:"1:2",ownerID:0,isReadOnly:false)
-        check(DiskService.applyingWriteReadiness([ready], to: fresh(badSource), userID: 501).access == .writeNotReady, "来源错配的旧专用blntfs不能变绿")
+        check(DiskService.applyingWriteReadiness([ready], to: fresh(badSource), userID: 501).access == .unknown, "来源错配的旧专用blntfs不能变绿")
         let legacy = MountedFileSystem(type:"macfuse",source:kernel.source,mountPoint:path,identity:kernel.identity,ownerID:0,isReadOnly:false)
         check(fresh(legacy).access == .readWrite, "macFUSE模式不误伤")
         let encoded = try JSONEncoder().encode(ready)

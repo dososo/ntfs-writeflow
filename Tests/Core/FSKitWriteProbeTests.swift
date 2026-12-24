@@ -34,6 +34,46 @@ import Darwin
             check(options.contains("writeflow-ready-token=") == !readOnly)
             if !readOnly { check(options.hasSuffix("writeflow-ready-token=" + token)) }
         }
+        let engine = PrivilegedMountEngine()
+        let request = PrivilegedMountRequest(deviceID: "disk9999", mediaRegistryID: 9,
+            wholeMediaRegistryID: 8, mediaByteCount: 67108864, readOnly: false)
+        let mounted = MountedFileSystem(type: "blntfs", source: "/dev/disk9999",
+            mountPoint: PrivilegedMountConfiguration.namespace + "/501/\(token)/volume",
+            identity: "1:2", ownerID: 0, isReadOnly: false)
+        let ticket = HelperTicket(userID: 501, token: token, request: request,
+            fileSystemIdentity: mounted.identity, backend: .fsKit)
+        for preparing in [true, false] {
+            let failure = preparing ? EPERM : EACCES
+            let pending = try engine.localWriteReadiness(ticket, mounted: mounted, preparing: preparing) { path, flags in
+                check(path == mounted.mountPoint && flags == (O_EVTONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC))
+                errno = failure
+                return -1
+            }
+            let value = try JSONDecoder().decode(PrivilegedMountResult.self, from: JSONEncoder().encode(pending))
+            check(value.rootOpenError == failure && value.writeReady == false && !value.readOnly)
+            check(value.token == token && value.fileSystemIdentity == mounted.identity && value.backend == .fsKit)
+            check(value.mountPoint == mounted.mountPoint && value.deviceID == request.deviceID
+                && value.mediaRegistryID == request.mediaRegistryID && value.wholeMediaRegistryID == request.wholeMediaRegistryID)
+            if preparing {
+                var other = ticket
+                other.fileSystemIdentity = "3:4"
+                do { try engine.consumePendingPreparation(other); fatalError("不得替其他实例准备") }
+                catch is HelperFailure { count += 1 }
+                try engine.consumePendingPreparation(ticket)
+                count += 1
+            }
+            do { try engine.consumePendingPreparation(ticket); fatalError("不得重复准备或从查询转入准备") }
+            catch is HelperFailure { count += 1 }
+        }
+        // 打开已成功，后续的实例不符必须报错，不能转为前台重试。
+        do {
+            _ = try engine.localWriteReadiness(ticket, mounted: mounted, preparing: true) { _, flags in
+                let fd = open("/", flags)
+                precondition(fd >= 0)
+                return fd
+            }
+            fatalError("错误根目录不应触发前台重试或通过验证")
+        } catch is HelperFailure { count += 1 }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("WriteFlow-FD-\(token)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
                                                attributes: [.posixPermissions: 0o700])

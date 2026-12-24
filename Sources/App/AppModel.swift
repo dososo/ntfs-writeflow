@@ -254,8 +254,8 @@ import ServiceManagement
         defer { isOperating = false }
         do {
             guard let current = try await disks.record(volume.id),
-                  volume.matchesMediaIdentity(of: current), volume.mountedFileSystem != nil,
-                  volume.mountedFileSystem == current.mountedFileSystem,
+                  volume.matchesMediaIdentity(of: current), volume.verifiedMount != nil,
+                  volume.verifiedMount == current.verifiedMount,
                   let path = current.mountPoint else {
                 throw DiskOperationError(message: "磁盘状态已变化，请刷新后重试。")
             }
@@ -409,7 +409,12 @@ import ServiceManagement
     }
 
     private var selectedNTFSDiagnostic: String {
-        guard let volume = selectedVolume, volume.isNTFS else { return "所选 NTFS 卷：未选择" }
+        guard let volume = selectedVolume else { return "所选 NTFS 卷：未选择" }
+        let mediaStatus = volume.writableMedia.map { $0 ? "是" : "否" } ?? "未核实"
+        guard volume.isNTFS else {
+            guard volume.verifiedMount?.type.lowercased() == "exfat" else { return "所选 NTFS 卷：未选择" }
+            return "实际挂载类型：exfat\n介质可写：\(mediaStatus)\n访问状态：\(volume.access.rawValue)"
+        }
         let mount = volume.verifiedMount
         let type: String
         if let actual = mount?.type.lowercased() {
@@ -430,6 +435,8 @@ import ServiceManagement
         所选 NTFS 卷的挂载来源：\(volume.mountOrigin.rawValue)
         实际挂载类型：\(type)
         内核只读：\(kernelReadOnly)
+        介质可写：\(mediaStatus)
+        访问状态：\(volume.access.rawValue)
         最近手动磁盘操作：\(operation)
         """
     }

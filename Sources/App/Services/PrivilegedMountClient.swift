@@ -91,6 +91,30 @@ enum PrivilegedMountClient {
         return try decode(PrivilegedMountResult.self, from: reply)
     }
 
+    static func checkWriteReadiness(_ pending: PrivilegedMountResult, mount: MountedFileSystem,
+                                    preparing: Bool) async throws -> PrivilegedMountResult {
+        guard let serviceCode = pending.rootOpenError else {
+            throw DiskOperationError(message: "缺少挂载服务的根目录检查结果。", diagnostic: .helperInvalidReply)
+        }
+        let descriptor = open(mount.mountPoint, O_EVTONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            let code = errno
+            let hint = code == EPERM || code == EACCES
+                ? "请在系统设置的「隐私与安全」中检查畅写对该卷的访问权限。" : "请刷新检查挂载状态。"
+            throw DiskOperationError(message: "写入未就绪，无法打开卷根目录（服务 \(serviceCode)，应用 \(code)）。\(hint)可正常卸载后重试。",
+                diagnostic: .writeRootOpen(serviceCode, code))
+        }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        defer { try? handle.close() }
+        guard MountedFileSystemReader.read(descriptor: descriptor) == mount else {
+            throw DiskOperationError(message: "原挂载已变化，已停止写入检查。", diagnostic: .mountVerification)
+        }
+        let data = try await call(timeout: preparing ? 20 : 4) { service, finish in
+            service.checkWriteReadiness(pending.token, handle: handle, preparing: preparing, withReply: finish)
+        }
+        return try decode(PrivilegedMountResult.self, from: data)
+    }
+
     static func confirmNTFSFormat(_ request: PrivilegedMountRequest) async throws {
         let data = try JSONEncoder().encode(request)
         _ = try await call(timeout: 5) { service, finish in service.confirmNTFSFormat(data, withReply: finish) }
