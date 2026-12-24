@@ -73,6 +73,52 @@ private actor SuspendedReadiness {
                 check(result.records.first?.access == .writeNotReady,"\(mode)：迟到A证明不能贴到B，且不能缓存true")
             }
         }
+        var denied = proof
+        denied.writeReady = false
+        denied.rootOpenError = EPERM
+        let pending = denied
+        let ready = await DiskService.recheckingWriteReadiness([old], userID: 501,
+            query: { [pending] }, reload: { _ in old }, check: { request, mount, preparing in
+                precondition(!preparing && request.rootOpenError == EPERM && mount == old.verifiedMount)
+                return proof
+            })
+        check(ready.records.first?.access == .readWrite, "后台打不开根目录时，刷新可用前台句柄只查状态")
+        let replaced = await DiskService.recheckingWriteReadiness([old], userID: 501,
+            query: { [pending] }, reload: { _ in new }, check: { _, _, _ in proof })
+        check(replaced.records.first?.access == .writeNotReady, "前台查询期间重挂不沿用旧回执")
+        let failed = await DiskService.recheckingWriteReadiness([old], userID: 501,
+            query: { [pending] }, reload: { _ in old }, check: { _, _, _ in throw SimulatedFailure.rpc })
+        check(failed.records.first?.access == .writeNotReady && failed.records.first?.canOfferUnmount == true,
+            "前台查询失败仍允许正常卸载")
+        var unready = proof
+        unready.writeReady = false
+        for values in [[unready], [pending, pending], [pending, proof]] {
+            let rejected = await DiskService.recheckingWriteReadiness([old], userID: 501,
+                query: { values }, reload: { _ in old }, check: { _, _, _ in fatalError("不能重复触发或接受冲突回执") })
+            check(rejected.records.first?.access == .writeNotReady, "无打开错误或存在冲突不得尝试恢复")
+        }
+        do {
+            let result = try await DiskService.checkWithClientHandle(pending, volume: old, userID: 501, preparing: true) {
+                _, mount, preparing in
+                precondition(preparing && mount == old.verifiedMount)
+                return proof
+            }
+            check(result.writeReady == true, "首次挂载可由前台句柄完成写入准备")
+        } catch { check(false, "前台准备失败") }
+        for (volume, uid) in [(new, UInt32(501)), (old, UInt32(502))] {
+            do {
+                _ = try await DiskService.checkWithClientHandle(pending, volume: volume, userID: uid, preparing: true) {
+                    _, _, _ in fatalError("错卷或错用户不应打开句柄")
+                }
+                check(false, "错卷或错用户未拒绝")
+            } catch { check(true, "打开前拒绝身份变化") }
+        }
+        do {
+            _ = try await DiskService.checkWithClientHandle(pending, volume: old, userID: 501, preparing: true) {
+                _, _, _ in pending
+            }
+            check(false, "未就绪响应不应通过")
+        } catch { check(true, "前台也打不开时不得循环") }
         checkDiagnostics(check)
         await checkMountHelperApproval(check)
         print("通过：\(checks)项异步实例重核、诊断与管理员服务回归；无系统枚举、XPC或挂载。")
@@ -248,11 +294,18 @@ private actor SuspendedReadiness {
         check(report.contains("管理员服务：等待管理员在系统设置中批准"), "导出已知管理员服务状态")
         check(report.contains("实际挂载类型：ntfs") && report.contains("内核只读：是") &&
               report.contains(selected.mountOrigin.rawValue), "选中卷导出已核实的类型、只读和归属")
+        check(report.contains("介质可写：未核实") && report.contains("访问状态：只读"), "诊断分开报告介质和卷访问状态")
         check(report.contains("最近手动磁盘操作：读写挂载 · 失败 · 系统命令退出码 69"), "导出选中卷安全的子进程退出码")
         let privateValues = ["/Volumes/", "/Users/private", "自由错误文本", "扩展私有详情", "私有驱动名称",
             "卷错误原文", "隐私实例", "隐私名称", "隐私卷标识", "隐私设备路径", "disk71", "2138609", "2138610", "2138611"]
         check(privateValues.allSatisfy { !report.contains($0) }, "报告不含卷标识、路径、原始错误或内核实例")
 
+        model.recordManualDiskFailure(.mountReadWrite, volume: selected, error: DiskOperationError(
+            message: "挂载根私有路径", diagnostic: .writeRootOpen(EPERM, EACCES)))
+        check(model.diagnosticReport.contains("服务 1，应用 13") && !model.diagnosticReport.contains("挂载根私有路径"),
+              "根目录打开失败仅保留两侧错误码")
+        model.recordManualDiskFailure(.mountReadWrite, volume: selected,
+            error: DiskOperationError(message: "卷错误原文", diagnostic: .systemExit(69)))
         model.errorMessage = nil
         model.inventoryIsCurrent = false
         check(model.diagnosticReport.contains("已过期") && model.diagnosticReport.contains("读写挂载 · 失败"),

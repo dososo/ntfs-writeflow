@@ -62,6 +62,8 @@ struct PrivilegedMountResult: Codable, Sendable {
     let readOnly: Bool
     var backend: PrivilegedMountBackend?
     var writeReady: Bool? = nil
+    // 仅助手打开挂载根失败时返回，供前台传入同一实例的句柄。
+    var rootOpenError: Int32? = nil
 }
 
 struct PrivilegedEjectRequest: Codable, Sendable {
@@ -77,6 +79,8 @@ struct PrivilegedEjectRequest: Codable, Sendable {
     func confirmNTFSFormat(_ request: Data, withReply reply: @escaping @Sendable (Data?, String?) -> Void)
     func mountLegacy(_ request: Data, handle: FileHandle, withReply reply: @escaping @Sendable (Data?, String?) -> Void)
     func mount(_ request: Data, withReply reply: @escaping @Sendable (Data?, String?) -> Void)
+    func checkWriteReadiness(_ token: String, handle: FileHandle, preparing: Bool,
+                             withReply reply: @escaping @Sendable (Data?, String?) -> Void)
     func unmountSystemReadOnly(_ request: Data, handle: FileHandle, withReply reply: @escaping @Sendable (String?) -> Void)
     func unmount(_ token: String, handle: FileHandle, withReply reply: @escaping @Sendable (String?) -> Void)
     func prepareEject(_ request: Data, handles: [FileHandle], withReply reply: @escaping @Sendable (String?) -> Void)

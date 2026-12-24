@@ -52,9 +52,13 @@ struct VolumeDetailView: View {
                 HStack(spacing: 10) {
                     Button(action: open) { Label("在 Finder 中打开", systemImage: "folder") }
                         .buttonStyle(.borderedProminent)
-                        .disabled(busy || !current || volume.mountPoint == nil || volume.mediaRegistryID == nil || volume.mountedFileSystem == nil)
+                        .disabled(busy || !current || volume.mediaRegistryID == nil || volume.verifiedMount == nil)
                     Button(action: eject) { Label("安全弹出整盘", systemImage: "eject") }
                         .disabled(!AppCapabilities.directEjectEnabled || busy || !current || !volume.canOfferEject)
+                }
+                if current && volume.isNTFS && volume.isInternal == false && volume.writableMedia != true
+                    && (volume.mountPoint == nil || volume.isMountedByWriteFlow) {
+                    mountHint(mediaWriteHint)
                 }
                 if volume.mountPoint == nil && volume.isNTFS {
                     HStack(spacing: 10) {
@@ -68,6 +72,9 @@ struct VolumeDetailView: View {
                             .font(.callout).foregroundStyle(.secondary)
                     }
                 } else if volume.isMountedByWriteFlow {
+                    if current && volume.access == .readOnly && volume.writableMedia == true && volume.canOfferUnmount {
+                        mountHint("畅写当前以只读方式挂载此卷。启用管理员服务不会自动改为读写。请保存文件、关闭占用此卷的程序，选择「卸载此卷」，保持连接，待显示「未挂载」后选择「读写挂载」。")
+                    }
                     Button("卸载此卷", action: unmount)
                         .disabled(busy || !current || !volume.canOfferUnmount)
                 } else if volume.isNTFS && volume.mountPoint != nil {
@@ -150,10 +157,15 @@ struct VolumeDetailView: View {
     }
 
     private var actualMountType: String {
-        if volume.isNTFS && !current { return "待刷新" }
+        guard current else { return "待刷新" }
         guard volume.mountPoint != nil else { return "未挂载" }
-        let mount = volume.isNTFS ? volume.verifiedMount : volume.mountedFileSystem
-        return mount?.type ?? "未核实"
+        return volume.verifiedMount?.type ?? "未核实"
+    }
+
+    private var mediaWriteHint: String {
+        volume.writableMedia == false
+            ? "系统报告介质只读。请检查设备的写保护开关。启用管理员服务无法解除介质写保护。"
+            : "系统尚未确认介质可写。请先刷新状态并查看诊断。"
     }
 
     private var externalMountGuidance: some View {
@@ -162,13 +174,17 @@ struct VolumeDetailView: View {
                 mountHint("正在显示上次读取的结果，请刷新后确认当前挂载来源。")
             } else if volume.isProtected {
                 mountHint("这是受保护或位置尚未确认的卷，请先核对磁盘详情。")
+            } else if volume.writableMedia != true {
+                mountHint(mediaWriteHint)
             } else {
                 switch volume.mountOrigin {
                 case .systemReadOnly:
                     if switchToReadWrite != nil {
-                        mountHint("macOS 当前以只读方式挂载此卷。请先保存文件并关闭使用此卷的程序，再选择「切换为畅写读写」。")
+                        mountHint("启用管理员服务不会自动改变 macOS 的只读挂载。请保存文件并关闭使用此卷的程序，再选择「切换为畅写读写」。")
                     } else if switchNeedsHelper {
                         mountHint("macOS 当前以只读方式挂载此卷。批准上方的管理员挂载服务后，即可在此尝试切换。")
+                    } else if #available(macOS 26.0, *) {
+                        mountHint("macOS 当前以只读方式挂载此卷。请先保留当前挂载，在「查看诊断」中核对文件系统扩展和管理员服务状态，再刷新。若仍无切换按钮，请导出诊断。")
                     } else {
                         mountHint("macOS 当前以只读方式挂载此卷。请先保存文件并关闭正在使用此卷的程序，再在「磁盘工具」中选中此宗卷并点「卸载」。保持硬盘连接，回到这里刷新，显示「未挂载」后即可尝试「读写挂载」。")
                     }

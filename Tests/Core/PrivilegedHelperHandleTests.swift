@@ -25,6 +25,19 @@ private final class HandleReceiver: NSObject, PrivilegedMountProtocol, @unchecke
 
     func confirmNTFSFormat(_ request: Data, withReply reply: @escaping @Sendable (Data?, String?) -> Void) { reply(nil, "测试不读取设备") }
     func mount(_ request: Data, withReply reply: @escaping @Sendable (Data?, String?) -> Void) { reply(nil, "测试不挂载") }
+    func checkWriteReadiness(_ token: String, handle: FileHandle, preparing: Bool,
+                             withReply reply: @escaping @Sendable (Data?, String?) -> Void) {
+        DispatchQueue.global().async {
+            defer { try? handle.close() }
+            do {
+                guard handle.fileDescriptor != self.senderDescriptor else {
+                    throw HelperFailure(message: "未收到独立的检查句柄")
+                }
+                try PrivilegedMountEngine.validateUnmountDescriptor(handle.fileDescriptor, expected: self.expected)
+                reply(Data((token + (preparing ? "-准备" : "-查询")).utf8), nil)
+            } catch { reply(nil, error.localizedDescription) }
+        }
+    }
     func unmountSystemReadOnly(_ request: Data, handle: FileHandle, withReply reply: @escaping @Sendable (String?) -> Void) {
         DispatchQueue.global().async {
             defer { try? handle.close() }
@@ -163,6 +176,23 @@ private final class TransferReply: @unchecked Sendable {
         check(nativeReply.semaphore.wait(timeout: .now() + 10) == .success, "只读卷卸载入口必须收到真实XPC回复")
         check(nativeReply.error == nil, "只读卷卸载句柄传输失败：\(nativeReply.error ?? "")")
         check(fcntl(rootDescriptor, F_GETFL) >= 0, "只读卷卸载接收端关闭副本不得关闭发送端原句柄")
+        let token = UUID().uuidString
+        for (fd, preparing) in [(rootDescriptor, true), (rootDescriptor, false), (directory, true), (rootRead, false)] {
+            let transfer = TransferReply()
+            let service = connection.remoteObjectProxyWithErrorHandler { transfer.finish($0.localizedDescription) } as! PrivilegedMountProtocol
+            let input = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+            let expected = Data((token + (preparing ? "-准备" : "-查询")).utf8)
+            service.checkWriteReadiness(token, handle: input, preparing: preparing) { data, error in
+                transfer.finish(error ?? (data == expected ? nil : "凭据或准备模式传输不符"))
+            }
+            check(transfer.semaphore.wait(timeout: .now() + 10) == .success, "写入检查句柄传输超时")
+            if fd == rootDescriptor {
+                check(transfer.error == nil, "写入检查根句柄传输失败：\(transfer.error ?? "")")
+            } else {
+                check(transfer.error?.contains("不是已核验的挂载根目录") == true, "子目录及非事件句柄必须拒绝")
+            }
+            check(fcntl(fd, F_GETFL) >= 0, "写入检查不能关闭发送端原句柄")
+        }
         let nullDescriptor = open("/dev/null", O_RDWR | O_NOFOLLOW | O_CLOEXEC)
         check(nullDescriptor >= 0, "仅打开无磁盘的普通字符设备")
         let nullHandle = FileHandle(fileDescriptor: nullDescriptor, closeOnDealloc: true)
