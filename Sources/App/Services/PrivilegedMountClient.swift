@@ -91,7 +91,7 @@ enum PrivilegedMountClient {
         return try decode(PrivilegedMountResult.self, from: reply)
     }
 
-    static func checkWriteReadiness(_ pending: PrivilegedMountResult, mount: MountedFileSystem,
+    @Sendable static func checkWriteReadiness(_ pending: PrivilegedMountResult, mount: MountedFileSystem,
                                     preparing: Bool) async throws -> PrivilegedMountResult {
         guard let serviceCode = pending.rootOpenError else {
             throw DiskOperationError(message: "缺少挂载服务的根目录检查结果。", diagnostic: .helperInvalidReply)
