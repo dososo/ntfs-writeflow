@@ -1,6 +1,6 @@
 # NTFS畅写 · 简要介绍
 
-[完整中文介绍](README.md) · [下载 0.3.5 兼容预览](https://github.com/dososo/ntfs-writeflow/releases/tag/v0.3.5) · [全部版本下载](发布/全部版本下载.md) · [更新记录](CHANGELOG.md)
+[完整中文介绍](README.md) · [下载 0.3.6 兼容预览](https://github.com/dososo/ntfs-writeflow/releases/tag/v0.3.6) · [全部版本下载](发布/全部版本下载.md) · [更新记录](CHANGELOG.md)
 
 NTFS畅写是免费开源的Mac应用，用一个原生界面查看NTFS磁盘状态、选择只读或读写、打开Finder，以及正常卸载和安全推出整盘。界面与维护文档使用中文。
 
@@ -14,14 +14,15 @@ NTFS畅写是免费开源的Mac应用，用一个原生界面查看NTFS磁盘状
 - **0.3.1**：修正旧系统写入准备、状态和卸载收尾；15.4起漏列模块时可手动交系统核验，明确关闭、错误和自动门槛不放宽；设置和诊断更容易看全。
 - **0.3.2** 说明当前挂载来源，为已确认的 macOS 原生只读外置卷提供磁盘工具入口，并补充脱敏诊断。
 - **0.3.5** 恢复管理员挂载服务重新配置入口，修复部分 NTFS 卷卸载后从列表消失、无法切回读写的问题。
+- **0.3.6** 本版修复部分 NTFS 卷已挂载却无法完成写入准备的问题，并纠正卷详情里 NTFS 与 ExFAT 显示冲突。
 
 [每项反馈、改动、用法和限制](发布/用户反馈与版本迭代对照.md)。
 
 ## 安装与使用
 
-下载 0.3.5 的 [DMG](https://github.com/dososo/ntfs-writeflow/releases/download/v0.3.5/NTFS-WriteFlow-0.3.5-universal.dmg) 或 [ZIP](https://github.com/dososo/ntfs-writeflow/releases/download/v0.3.5/NTFS-WriteFlow-0.3.5-universal.zip)，核对同版校验清单，把应用放入固定的「应用程序」目录。按 [安装说明](发布/安装与卸载.md) 配置适用的文件系统组件和权限，再选择只读或读写。
+下载 0.3.6 的 [DMG](https://github.com/dososo/ntfs-writeflow/releases/download/v0.3.6/NTFS-WriteFlow-0.3.6-universal.dmg) 或 [ZIP](https://github.com/dososo/ntfs-writeflow/releases/download/v0.3.6/NTFS-WriteFlow-0.3.6-universal.zip)，核对同版校验清单，把应用放入固定的「应用程序」目录。按 [安装说明](发布/安装与卸载.md) 配置适用的文件系统组件和权限，再选择只读或读写。
 
-碰到已确认是系统原生只读的外置卷，先保存文件，再从详情页打开「磁盘工具」，选中该卷并点「卸载」。保持硬盘连接，回畅写刷新后再尝试读写挂载。由第三方驱动挂载的卷可用原工具正常卸载。
+管理员服务获准后，已有只读挂载仍会保持原模式。先保存文件并关闭占用程序。若来源为「macOS 原生只读」，在符合条件的 macOS 26 及以上系统选择「切换为畅写读写」。若来源为「NTFS 畅写」且当前只读，请点「卸载此卷」，保持连接，看到「未挂载」后选「读写挂载」。第三方驱动挂载的卷请用原工具正常卸载。
 
 要记住某块盘，在详情的“下次插入此盘”选择模式，再在设置打开“自动管理已选定的NTFS盘”并确认当前会话。用完正常卸载，要拔盘时等待安全推出结果。
 

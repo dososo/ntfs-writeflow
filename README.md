@@ -7,18 +7,18 @@
 在 Mac 上查看 NTFS 磁盘、选择读写方式，用完后正常卸载。
 
 [![许可](https://img.shields.io/badge/许可-GPL--2.0-168B86.svg)](LICENSE)
-[![版本](https://img.shields.io/badge/版本-0.3.5兼容预览-23334B.svg)](https://github.com/dososo/ntfs-writeflow/releases/tag/v0.3.5)
+[![版本](https://img.shields.io/badge/版本-0.3.6兼容预览-23334B.svg)](https://github.com/dososo/ntfs-writeflow/releases/tag/v0.3.6)
 [![架构](https://img.shields.io/badge/通用包-Intel%20%2B%20Apple%20Silicon-168B86.svg)](#我的mac能用吗)
 
-**[下载 DMG 安装包](https://github.com/dososo/ntfs-writeflow/releases/download/v0.3.5/NTFS-WriteFlow-0.3.5-universal.dmg)** · [下载 ZIP](https://github.com/dososo/ntfs-writeflow/releases/download/v0.3.5/NTFS-WriteFlow-0.3.5-universal.zip) · [全部附件与校验记录](https://github.com/dososo/ntfs-writeflow/releases/tag/v0.3.5)
+**[下载 DMG 安装包](https://github.com/dososo/ntfs-writeflow/releases/download/v0.3.6/NTFS-WriteFlow-0.3.6-universal.dmg)** · [下载 ZIP](https://github.com/dososo/ntfs-writeflow/releases/download/v0.3.6/NTFS-WriteFlow-0.3.6-universal.zip) · [全部附件与校验记录](https://github.com/dososo/ntfs-writeflow/releases/tag/v0.3.6)
 
-**[全部版本下载（9 个预览版本，47 个附件）](发布/全部版本下载.md)** · [全部发行说明](https://github.com/dososo/ntfs-writeflow/releases)
+**[全部版本下载（10 个预览版本，52 个附件）](发布/全部版本下载.md)** · [全部发行说明](https://github.com/dososo/ntfs-writeflow/releases)
 
 [简要介绍](README.en.md) · [版本变化](CHANGELOG.md) · [用户反馈与改进对照](发布/用户反馈与版本迭代对照.md)
 
 </div>
 
-**0.3.5（构建 19）是兼容预览。** 恢复管理员挂载服务配置入口，并核验部分被系统识别为 ExFAT 的 NTFS 卷。主应用最低支持 macOS 13，提供苹果芯片和 Intel 通用包。本版验证范围以同版核验附件为准。Intel 实体机、反馈者原盘和其他实体硬盘仍待验证，重要数据请先备份。
+**0.3.6（构建 20）是兼容预览。** 本版修复部分 NTFS 卷已挂载却无法完成写入准备的问题，并纠正卷详情里 NTFS 与 ExFAT 显示冲突。主应用最低支持 macOS 13，提供苹果芯片和 Intel 通用包。macOS 27.2.1 和 27.3 的反馈环境、Intel 实体机及其他实体盘仍待验证。重要数据请先备份。
 
 ## 它能帮你做什么
 
@@ -48,7 +48,17 @@ macOS自带的NTFS访问通常只能读取。NTFS畅写把查看状态、选择�
 
 每项反馈对应的用法和限制，见[用户反馈与版本迭代对照](发布/用户反馈与版本迭代对照.md)。Intel、旧系统、自动挂载等是反馈主题归纳，不是假造的评论逐字引述。
 
-## 0.3.5 有什么变化
+## 0.3.6 有什么变化
+
+当管理员服务无法打开挂载根目录时，畅写会尝试用当前用户的权限打开同一个目录，再交给服务核实。只有收到同一挂载实例的有效写入回执后才显示「可读写」。若仍显示「写入未就绪」，请停止写入，刷新并导出脱敏诊断。
+
+管理员服务获准后，已有只读挂载仍会保持原模式。先保存文件并关闭占用程序。若来源为「macOS 原生只读」，在符合条件的 macOS 26 及以上系统选择「切换为畅写读写」。若来源为「NTFS 畅写」且当前只读，请点「卸载此卷」，保持连接，看到「未挂载」后选「读写挂载」。
+
+卷详情优先显示与设备和挂载位置匹配的实际文件系统。看到 ExFAT 时先核对「实际挂载类型」，无需重新格式化。畅写不会把 NTFS 转换成 ExFAT。
+
+[0.3.6 发行说明与核验附件](https://github.com/dososo/ntfs-writeflow/releases/tag/v0.3.6) · [升级指引](发布/安装与卸载.md#从旧版升级)
+
+## 0.3.5 的历史更新
 
 恢复管理员挂载服务配置入口，并核验部分被系统识别为 ExFAT 的 NTFS 卷。
 
@@ -140,6 +150,7 @@ macOS自带的NTFS访问通常只能读取。NTFS畅写把查看状态、选择�
 
 | 范围 | 可以确认什么 |
 | --- | --- |
+| 0.3.6（构建 20） | 双架构回归覆盖后台打开目录失败、前台句柄传递、旧回执拒绝和格式冲突。在 macOS 26.6.2 隔离机上，最终公证包完成 NTFS 写入和同步复读。首次只读重挂后卷意外卸载，正常重启后只读复读、拒写和切回读写通过。详见[同版附件](https://github.com/dososo/ntfs-writeflow/releases/tag/v0.3.6)。macOS 27.2.1 和 27.3 的反馈环境、Intel 实体机及其他实体盘仍待验证。 |
 | 0.3.5（构建 19） | 在 macOS 26.6.2（25G83）苹果芯片虚拟机，用最终公证包完成 NTFS 写入同步与复读、正常卸载、只读重挂与拒写、再次卸载后切回读写，并验证使用相同 MBR 分区类型的 ExFAT 对照卷。 |
 | 0.3.4（构建 16） | macOS 26.4 苹果芯片虚拟机验证管理员批准及恢复。恢复文件系统扩展后，同包测试镜像通过读写挂载、写入同步复读、正常卸载和只读重挂 |
 | 0.3.3（构建 15） | macOS 26.4 苹果芯片虚拟机的同一测试镜像通过应用内切换、写入和复读、正常卸载、只读重挂复读、拒绝写入和正常分离 |
@@ -159,7 +170,7 @@ macOS 27.2 的原实体盘环境仍待复测。仅凭相同退出码无法判断
 
 应用不需要账户，当前没有遥测或自动上传；文件操作在本机完成。主动导出的诊断摘要会隐藏卷名、挂载路径和账户等信息；自行分享截图或日志前仍需检查内容。
 
-[完整对应源码](https://github.com/dososo/ntfs-writeflow/releases/download/v0.3.5/NTFS-WriteFlow-0.3.5-source.tar.gz) · [源码与签名说明](发布/开源说明.md) · [第三方组件](第三方组件说明.md) · [GPL-2.0许可](LICENSE)
+[完整对应源码](https://github.com/dososo/ntfs-writeflow/releases/download/v0.3.6/NTFS-WriteFlow-0.3.6-source.tar.gz) · [源码与签名说明](发布/开源说明.md) · [第三方组件](第三方组件说明.md) · [GPL-2.0许可](LICENSE)
 
 开发者构建需要Apple Silicon Mac、macOS／Xcode26与相应SDK，以及XcodeGen、Autoconf、Automake和GNU Libtool。下载源码附件后可用离线准备脚本恢复依赖元数据；这不是给普通安装用户增加的步骤。构建与组件细节见[源码说明](发布/开源说明.md)、[管理员服务](发布/管理员挂载服务.md)及[技术验收历史](发布/版本说明.md)。
 
