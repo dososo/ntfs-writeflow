@@ -13,6 +13,25 @@ import Darwin
             catch is HelperFailure { passed.append(name) }
             catch { fatalError("出现非预期错误：\(error)") }
         }
+        for (syncCode, unmountCode, switching) in [(EPERM, 0, true), (0, EPERM, true), (0, EBUSY, true),
+                                                    (0, EPERM, false), (0, EIO, true)] {
+            do {
+                try ManagedUnmount.executeDescriptor(42, switching: switching, synchronize: { fd in
+                    precondition(fd == 42)
+                    errno = syncCode
+                    return syncCode == 0 ? 0 : -1
+                }, dismount: { fd, flags in
+                    precondition(syncCode == 0 && fd == 42 && flags == 0)
+                    errno = unmountCode
+                    return -1
+                })
+                fatalError("注入的失败未抛出")
+            } catch let failure as HelperFailure {
+                check((failure.message == PrivilegedSystemReadOnlyUnmountRequest.permissionDenied) ==
+                      (switching && syncCode == 0 && unmountCode == EPERM), "仅原生切换的卸载 EPERM 可转交前台")
+            }
+        }
+
         let token = UUID().uuidString
         let request = PrivilegedMountRequest(deviceID: "disk9999s1", mediaRegistryID: 123,
             wholeMediaRegistryID: 122, mediaByteCount: 134_217_728, readOnly: false)

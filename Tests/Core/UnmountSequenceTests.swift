@@ -88,6 +88,56 @@ import Darwin
         precondition(!confirmed(record(type: "blntfs", path: path, identity: "3:4", readOnly: false, mediaID: 112)))
         print("手动读写切换前台 12 项通过：入口、用户归属、写入回执、读写模式及介质身份；未接触设备。")
 
+        let refusal = DiskOperationError(message: PrivilegedSystemReadOnlyUnmountRequest.permissionDenied,
+                                         diagnostic: .helperRejected)
+        var calls = 0
+        let before = original.verifiedMount!
+        func recover(_ error: DiskOperationError, current: VolumeRecord? = nil, mounts: [MountedFileSystem]? = nil,
+                     handle: MountedFileSystem? = nil, code: Int32 = 0,
+                     validate: () throws -> Void = {}) throws {
+            try DiskService.retryNativeUnmount(after: error, expected: original, userID: 501, descriptor: 42,
+                reload: { current ?? original }, validateMedia: validate, mounts: { mounts ?? [before] },
+                readDescriptor: { fd in precondition(fd == 42); return handle ?? before },
+                dismount: { fd, flags in
+                    precondition(fd == 42 && flags == 0)
+                    calls += 1
+                    errno = code
+                    return code == 0 ? 0 : -1
+                })
+        }
+        for error in [DiskOperationError(message: refusal.message, diagnostic: .helperTimeout),
+                      DiskOperationError(message: "卷未卸载（1）：Operation not permitted。", diagnostic: .helperRejected),
+                      DiskOperationError(message: refusal.message + " ", diagnostic: .helperRejected)] {
+            do { try recover(error); fatalError("超时、旧版或不完整回执不得重试") }
+            catch let received as DiskOperationError { precondition(received.message == error.message) }
+        }
+        let changed = record(type: "ntfs", path: originalPath, identity: "7:8", readOnly: true)
+        for volume in [changed, record(type: "ntfs", path: originalPath, identity: "1:2", readOnly: true, mediaID: 113),
+                       record(type: "ntfs", path: originalPath, identity: "1:2", readOnly: true, writable: false),
+                       userOwned, matched] {
+            do { try recover(refusal, current: volume); fatalError("卷已变化") } catch is DiskOperationError {}
+        }
+        for mounts in [[], [before, before], [changed.verifiedMount!]] {
+            do { try recover(refusal, mounts: mounts); fatalError("挂载清单已变化") } catch is DiskOperationError {}
+        }
+        do { try recover(refusal, handle: changed.verifiedMount!); fatalError("句柄已失效") } catch is DiskOperationError {}
+        do {
+            try recover(refusal, validate: { throw DiskOperationError(message: "介质已离线") })
+            fatalError("原设备离线后不得重试")
+        } catch let failure as DiskOperationError { precondition(failure.message == "介质已离线") }
+        precondition(calls == 0)
+        try recover(refusal)
+        precondition(calls == 1)
+        for code in [EPERM, EBUSY] {
+            do { try recover(refusal, code: code); fatalError("二次失败不得报告成功") }
+            catch let failure as DiskOperationError {
+                precondition(failure.diagnostic?.summary.contains("服务 1，应用 \(code)") == true)
+                precondition(failure.message.contains(code == EPERM ? "磁盘工具" : "占用"))
+            }
+        }
+        precondition(calls == 3)
+        print("原生只读卸载受拒验证通过，覆盖旧回执、超时、身份与介质变化、原句柄及重复失败。")
+
         func detached(_ id: UInt64) -> VolumeRecord {
             VolumeRecord(info: [
                 "DeviceIdentifier": device, "ParentWholeDisk": "disk123", "FilesystemType": "ntfs",

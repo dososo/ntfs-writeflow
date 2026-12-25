@@ -37,14 +37,14 @@ enum ManagedUnmount {
 
     static func synchronizeAndUnmount(descriptor: Int32, expected: MountedFileSystem,
                                       legacyLease: HelperNamespace.UnmountLease?,
-                                      validateMedia: () throws -> Void, useLegacy: Bool = false) throws {
+                                      validateMedia: () throws -> Void, useLegacy: Bool = false, switching: Bool = false) throws {
         if #available(macOS 26.0, *), !useLegacy {
             try verifyDescriptor(descriptor, path: expected.mountPoint)
             guard MountedFileSystemReader.read(descriptor: descriptor) == expected else {
                 throw HelperFailure(message: "原挂载实例已变化，已停止卸载。")
             }
-            guard fsync(descriptor) == 0 else { throw failure("同步未完成", errno) }
-            guard funmount(descriptor, 0) == 0 else { throw failure("卷未卸载", errno) }
+            try executeDescriptor(descriptor, switching: switching, synchronize: { fsync($0) },
+                                  dismount: { funmount($0, $1) })
             return
         }
         guard let legacyLease else { throw HelperFailure(message: "旧系统卸载缺少专用目录租约，已停止操作。") }
@@ -52,6 +52,18 @@ enum ManagedUnmount {
         try withExtendedLifetime(legacyLease) {
             try executeLegacy(descriptor: descriptor, expected: expected,
                 validateLease: legacyLease.validate, validateMedia: validateMedia, operations: Operations())
+        }
+    }
+
+    static func executeDescriptor(_ descriptor: Int32, switching: Bool, synchronize: (Int32) -> Int32,
+                                  dismount: (Int32, Int32) -> Int32) throws {
+        guard synchronize(descriptor) == 0 else { throw failure("同步未完成", errno) }
+        guard dismount(descriptor, 0) == 0 else {
+            let code = errno
+            if switching && code == EPERM {
+                throw HelperFailure(message: PrivilegedSystemReadOnlyUnmountRequest.permissionDenied)
+            }
+            throw failure("卷未卸载", code)
         }
     }
 

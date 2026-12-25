@@ -11,6 +11,7 @@ struct DiskOperationError: LocalizedError {
     enum Diagnostic: Sendable {
         case mountConditions, mediaWriteUnconfirmed, writeNotReady, mountVerification
         case writeRootOpen(Int32, Int32)
+        case nativeUnmount(Int32)
         case systemExit(Int32), systemSignal(Int32)
         case helperUnavailable(MountHelperState)
         case helperConnection, helperInterrupted, helperCall, helperTimeout, helperRejected, helperInvalidReply
@@ -22,6 +23,7 @@ struct DiskOperationError: LocalizedError {
             case .writeNotReady: "扩展写入未就绪"
             case .writeRootOpen(let service, let app): "卷根目录打开失败（服务 \(service)，应用 \(app)）"
             case .mountVerification: "挂载结果核验未通过"
+            case .nativeUnmount(let code): "原生只读卷卸载失败（服务 1，应用 \(code)）"
             case .systemExit(let code): "系统命令退出码 \(code)"
             case .systemSignal(let signal): "系统命令由信号 \(signal) 终止"
             case .helperUnavailable(let state): "管理员挂载服务 · \(state.title)"
@@ -360,7 +362,43 @@ actor DiskService {
         let request = PrivilegedMountRequest(deviceID: expected.id, mediaRegistryID: mediaID,
             wholeMediaRegistryID: wholeMediaID, mediaByteCount: expected.mediaByteCount, readOnly: false)
         let unmountRequest = PrivilegedSystemReadOnlyUnmountRequest(mount: request, fileSystemIdentity: before.identity)
-        try await PrivilegedMountClient.unmountSystemReadOnly(unmountRequest, handle: handle)
+        do {
+            try await PrivilegedMountClient.unmountSystemReadOnly(unmountRequest, handle: handle)
+        } catch let error as DiskOperationError {
+            try Self.retryNativeUnmount(after: error, expected: expected, userID: geteuid(), descriptor: descriptor,
+                reload: { try self.rawRecord(expected.id) },
+                validateMedia: { try binding.validateMediaIdentity(expected) },
+                mounts: { try MountedFileSystemReader.deviceMounts(expected.id) })
+        }
+    }
+
+    // 仅同步成功、服务明确报告 funmount 被拒时，由当前用户对仍持有的原句柄尝试一次。
+    nonisolated static func retryNativeUnmount(after error: DiskOperationError, expected: VolumeRecord,
+        userID: UInt32, descriptor: Int32, reload: () throws -> VolumeRecord?, validateMedia: () throws -> Void,
+        mounts: () throws -> [MountedFileSystem],
+        readDescriptor: (Int32) -> MountedFileSystem? = MountedFileSystemReader.read(descriptor:),
+        dismount: (Int32, Int32) -> Int32 = DiskService.unmountDescriptor) throws {
+        guard case .helperRejected = error.diagnostic,
+              error.message == PrivilegedSystemReadOnlyUnmountRequest.permissionDenied else { throw error }
+        try Task.checkCancellation()
+        guard expected.canSwitchSystemReadOnlyToReadWrite(userID: userID), let before = expected.verifiedMount,
+              let current = try reload(), expected.matchesMediaIdentity(of: current),
+              current.volumeUUID == expected.volumeUUID, current.verifiedMount == before,
+              current.canSwitchSystemReadOnlyToReadWrite(userID: userID) else {
+            throw DiskOperationError(message: "原生只读卷已变化，已停止切换。", diagnostic: .mountConditions)
+        }
+        try validateMedia()
+        guard try mounts() == [before], readDescriptor(descriptor) == before else {
+            throw DiskOperationError(message: "未确认原生只读挂载实例，已停止切换。", diagnostic: .mountVerification)
+        }
+        try Task.checkCancellation()
+        guard dismount(descriptor, 0) == 0 else {
+            let code = errno
+            let hint = code == EBUSY ? "请保存文件并关闭占用此卷的程序后重试。" :
+                "请保存文件并关闭占用程序，在「磁盘工具」中选中此宗卷并点「卸载」。保持连接，回畅写刷新，显示「未挂载」后选「读写挂载」。"
+            throw DiskOperationError(message: "原生只读卷未卸载（服务 1，应用 \(code)）。\(hint)",
+                diagnostic: .nativeUnmount(code))
+        }
     }
 
     nonisolated static func confirmsManagedMount(_ expected: VolumeRecord, observed: VolumeRecord,

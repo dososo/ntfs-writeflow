@@ -33,6 +33,9 @@ struct PrivilegedMountRequest: Codable, Sendable {
 }
 
 struct PrivilegedSystemReadOnlyUnmountRequest: Codable, Sendable {
+    // 保持旧版 XPC 签名。旧客户端收到非空回复仍按失败处理，前台只认完整的专用回执。
+    static let permissionDenied = "[WF_NATIVE_FUNMOUNT_EPERM] 系统拒绝卸载原生只读卷，请在磁盘工具中正常卸载该宗卷。"
+
     let mount: PrivilegedMountRequest
     let fileSystemIdentity: String
 }
