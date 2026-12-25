@@ -300,6 +300,10 @@ private actor SuspendedReadiness {
             "卷错误原文", "隐私实例", "隐私名称", "隐私卷标识", "隐私设备路径", "disk71", "2138609", "2138610", "2138611"]
         check(privateValues.allSatisfy { !report.contains($0) }, "报告不含卷标识、路径、原始错误或内核实例")
 
+        model.recordManualDiskFailure(.switchToReadWrite, volume: selected, error: DiskOperationError(
+            message: "/Volumes/私有现场", diagnostic: .nativeUnmount(EPERM)), verifyingResult: true)
+        check(model.diagnosticReport.contains("原生只读卷卸载失败（服务 1，应用 1）") &&
+              !model.diagnosticReport.contains("/Volumes/"), "原生卸载失败保留阶段及双端错误码，省略路径")
         model.recordManualDiskFailure(.mountReadWrite, volume: selected, error: DiskOperationError(
             message: "挂载根私有路径", diagnostic: .writeRootOpen(EPERM, EACCES)))
         check(model.diagnosticReport.contains("服务 1，应用 13") && !model.diagnosticReport.contains("挂载根私有路径"),

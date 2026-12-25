@@ -180,7 +180,7 @@ struct VolumeDetailView: View {
                 switch volume.mountOrigin {
                 case .systemReadOnly:
                     if switchToReadWrite != nil {
-                        mountHint("启用管理员服务不会自动改变 macOS 的只读挂载。请保存文件并关闭使用此卷的程序，再选择「切换为畅写读写」。")
+                        mountHint("请保存文件并关闭占用程序，再选择「切换为畅写读写」。若系统拒绝卸载，可在「磁盘工具」中卸载此宗卷，保持连接，回来刷新后选「读写挂载」。")
                     } else if switchNeedsHelper {
                         mountHint("macOS 当前以只读方式挂载此卷。批准上方的管理员挂载服务后，即可在此尝试切换。")
                     } else if #available(macOS 26.0, *) {

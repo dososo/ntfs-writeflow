@@ -226,7 +226,7 @@ final class PrivilegedMountEngine: @unchecked Sendable {
             throw HelperFailure(message: "原挂载实例或数量已经变化，已停止卸载。")
         }
         try ManagedUnmount.synchronizeAndUnmount(descriptor: descriptor, expected: expected,
-            legacyLease: nil, validateMedia: { try media.validate(mountRequest) })
+            legacyLease: nil, validateMedia: { try media.validate(mountRequest) }, switching: true)
         try media.validate(mountRequest)
         guard try !MountedFileSystemReader.deviceMounts(mountRequest.deviceID).contains(where: {
             $0.identity == expected.identity

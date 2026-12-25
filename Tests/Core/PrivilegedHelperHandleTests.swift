@@ -42,10 +42,12 @@ private final class HandleReceiver: NSObject, PrivilegedMountProtocol, @unchecke
         DispatchQueue.global().async {
             defer { try? handle.close() }
             do {
-                guard handle.fileDescriptor != self.senderDescriptor, request == Data("仅测试只读卸载句柄".utf8) else {
+                let denied = request == Data("模拟原生卸载拒绝".utf8)
+                guard handle.fileDescriptor != self.senderDescriptor, denied || request == Data("仅测试只读卸载句柄".utf8) else {
                     throw HelperFailure(message: "卸载入口没有收到独立描述符或请求字节不符")
                 }
                 try PrivilegedMountEngine.validateUnmountDescriptor(handle.fileDescriptor, expected: self.expected)
+                if denied { throw HelperFailure(message: PrivilegedSystemReadOnlyUnmountRequest.permissionDenied) }
                 reply(nil)
             } catch { reply(error.localizedDescription) }
         }
@@ -176,6 +178,12 @@ private final class TransferReply: @unchecked Sendable {
         check(nativeReply.semaphore.wait(timeout: .now() + 10) == .success, "只读卷卸载入口必须收到真实XPC回复")
         check(nativeReply.error == nil, "只读卷卸载句柄传输失败：\(nativeReply.error ?? "")")
         check(fcntl(rootDescriptor, F_GETFL) >= 0, "只读卷卸载接收端关闭副本不得关闭发送端原句柄")
+        let deniedReply = TransferReply()
+        let deniedProxy = connection.remoteObjectProxyWithErrorHandler { deniedReply.finish($0.localizedDescription) } as! PrivilegedMountProtocol
+        deniedProxy.unmountSystemReadOnly(Data("模拟原生卸载拒绝".utf8), handle: rootHandle) { deniedReply.finish($0) }
+        check(deniedReply.semaphore.wait(timeout: .now() + 10) == .success, "卸载拒绝必须收到 XPC 回执")
+        check(deniedReply.error == PrivilegedSystemReadOnlyUnmountRequest.permissionDenied, "精确传回原生卸载被拒标记")
+        try PrivilegedMountEngine.validateUnmountDescriptor(rootDescriptor, expected: root)
         let token = UUID().uuidString
         for (fd, preparing) in [(rootDescriptor, true), (rootDescriptor, false), (directory, true), (rootRead, false)] {
             let transfer = TransferReply()
